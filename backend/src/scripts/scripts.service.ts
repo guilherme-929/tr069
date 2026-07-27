@@ -108,7 +108,7 @@ export class ScriptsService {
 
       const expressions = precondition.split(' AND ').map(e => e.trim());
       for (const expr of expressions) {
-        if (!this.evaluateSingleCondition(expr, params, tags)) return false;
+        if (!this.evaluateSingleCondition(expr, params, tags, device)) return false;
       }
       return true;
     } catch {
@@ -116,7 +116,7 @@ export class ScriptsService {
     }
   }
 
-  private evaluateSingleCondition(expr: string, params: Record<string, string>, tags: string[]): boolean {
+  private evaluateSingleCondition(expr: string, params: Record<string, string>, tags: string[], device?: any): boolean {
     const tagMatch = expr.match(/Tags\.(\S+)\s+IS\s+NOT\s+NULL/i);
     if (tagMatch) {
       const tagName = tagMatch[1].toLowerCase();
@@ -147,7 +147,38 @@ export class ScriptsService {
 
     if (expr.includes(' OR ')) {
       const parts = expr.split(' OR ').map(e => e.trim());
-      return parts.some(p => this.evaluateSingleCondition(p, params, tags));
+      return parts.some(p => this.evaluateSingleCondition(p, params, tags, device));
+    }
+
+    // Check manufacturer field directly (not from parameters)
+    if (device) {
+      const manMatch = expr.match(/^Manufacturer\s*=\s*"([^"]+)"/i);
+      if (manMatch) {
+        const expected = manMatch[1].toLowerCase();
+        const actual = (device.manufacturer || '').toLowerCase();
+        return actual === expected;
+      }
+
+      const manNeqMatch = expr.match(/^Manufacturer\s*<>\s*"([^"]+)"/i);
+      if (manNeqMatch) {
+        const expected = manNeqMatch[1].toLowerCase();
+        const actual = (device.manufacturer || '').toLowerCase();
+        return actual !== expected;
+      }
+
+      const modelMatch = expr.match(/^ModelName\s*=\s*"([^"]+)"/i);
+      if (modelMatch) {
+        const expected = modelMatch[1].toLowerCase();
+        const actual = (device.modelName || '').toLowerCase();
+        return actual === expected;
+      }
+
+      const modelNeqMatch = expr.match(/^ModelName\s*<>\s*"([^"]+)"/i);
+      if (modelNeqMatch) {
+        const expected = modelNeqMatch[1].toLowerCase();
+        const actual = (device.modelName || '').toLowerCase();
+        return actual !== expected;
+      }
     }
 
     return true;

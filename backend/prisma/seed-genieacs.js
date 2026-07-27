@@ -80,24 +80,26 @@ const provisions = [
     "name": "inform",
     "type": "provision",
     "channel": "inform",
-    "precondition": null,
+    "precondition": "Tags.INFORM_CONFIGURADO IS NULL",
     "actions": [
+      { "type": "clearTag", "tag": "inform" },
       { "type": "setParameter", "path": "InternetGatewayDevice.ManagementServer.PeriodicInformEnable", "value": true },
       { "type": "setParameter", "path": "InternetGatewayDevice.ManagementServer.PeriodicInformInterval", "value": 300 },
       { "type": "setParameter", "path": "Device.ManagementServer.PeriodicInformEnable", "value": true },
-      { "type": "setParameter", "path": "Device.ManagementServer.PeriodicInformInterval", "value": 300 }
+      { "type": "setParameter", "path": "Device.ManagementServer.PeriodicInformInterval", "value": 300 },
+      { "type": "setTag", "tag": "INFORM_CONFIGURADO" }
     ]
   },
   {
     "name": "ACS_padronizacao",
     "type": "provision",
     "channel": "inform",
-    "precondition": null,
+    "precondition": "Tags.ACS_PADRONIZADO IS NULL",
     "actions": [
       { "type": "clearTag", "tag": "acs" },
       { "type": "setParameter", "path": "Device.ManagementServer.URL", "value": "http://acs.alemnet.net.br:7547/cwmp" },
       { "type": "setParameter", "path": "InternetGatewayDevice.ManagementServer.URL", "value": "http://acs.alemnet.net.br:7547/cwmp" },
-      { "type": "setParameter", "path": "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.3.WANIPConnection.1.X_CT-COM_PingResponseEnable", "value": true }
+      { "type": "setTag", "tag": "ACS_PADRONIZADO" }
     ]
   },
   {
@@ -304,9 +306,9 @@ const provisions = [
     "name": "wifi2g-padronizacao",
     "type": "provision",
     "channel": "default",
-    "precondition": null,
+    "precondition": "Manufacturer <> \"TP-Link\"",
     "actions": [
-      { "type": "log", "message": "wifi2g-padronizacao: padronizando WiFi 2.4GHz" },
+      { "type": "log", "message": "wifi2g-padronizacao: padronizando WiFi 2.4GHz (TR-098)" },
       { "type": "setParameter", "path": "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.Enable", "value": true },
       { "type": "setParameter", "path": "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.Standard", "value": "b,g,n" },
       { "type": "setParameter", "path": "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.BandWidth", "value": "Auto" },
@@ -314,10 +316,22 @@ const provisions = [
     ]
   },
   {
+    "name": "wifi2g-padronizacao-tplink",
+    "type": "provision",
+    "channel": "default",
+    "precondition": "Manufacturer = \"TP-Link\"",
+    "actions": [
+      { "type": "log", "message": "wifi2g-padronizacao-tplink: padronizando WiFi 2.4GHz (TR-181)" },
+      { "type": "setParameter", "path": "Device.WiFi.SSID.1.Enable", "value": true },
+      { "type": "setParameter", "path": "Device.WiFi.AccessPoint.1.Security.X_TP_PreSharedKey", "value": "alemnet123" },
+      { "type": "setParameter", "path": "Device.WiFi.AccessPoint.1.Enable", "value": true }
+    ]
+  },
+  {
     "name": "wifi5g-padronizacao",
     "type": "provision",
     "channel": "default",
-    "precondition": null,
+    "precondition": "Manufacturer <> \"TP-Link\"",
     "actions": [
       { "type": "log", "message": "wifi5g-padronizacao: padronizando WiFi 5GHz (instancias 2 e 5)" },
       // Instance 2 (Huawei, Stavix, UNEE, Tenda)
@@ -331,12 +345,30 @@ const provisions = [
     ]
   },
   {
+    "name": "wifi5g-padronizacao-tplink",
+    "type": "provision",
+    "channel": "default",
+    "precondition": "Manufacturer = \"TP-Link\"",
+    "actions": [
+      { "type": "log", "message": "wifi5g-padronizacao-tplink: padronizando WiFi 5GHz (TR-181 instances 2,4,5,6)" },
+      { "type": "setParameter", "path": "Device.WiFi.SSID.2.Enable", "value": true },
+      { "type": "setParameter", "path": "Device.WiFi.AccessPoint.2.Enable", "value": true },
+      { "type": "setParameter", "path": "Device.WiFi.SSID.4.Enable", "value": true },
+      { "type": "setParameter", "path": "Device.WiFi.AccessPoint.4.Security.X_TP_PreSharedKey", "value": "alemnet123" },
+      { "type": "setParameter", "path": "Device.WiFi.AccessPoint.4.Enable", "value": true },
+      { "type": "setParameter", "path": "Device.WiFi.SSID.5.Enable", "value": true },
+      { "type": "setParameter", "path": "Device.WiFi.AccessPoint.5.Enable", "value": true },
+      { "type": "setParameter", "path": "Device.WiFi.SSID.6.Enable", "value": true },
+      { "type": "setParameter", "path": "Device.WiFi.AccessPoint.6.Enable", "value": true }
+    ]
+  },
+  {
     "name": "wifi-padronizacao-completa",
     "type": "provision",
     "channel": "default",
-    "precondition": null,
+    "precondition": "Manufacturer <> \"TP-Link\"",
     "actions": [
-      { "type": "log", "message": "wifi-padronizacao-completa: padronizando WiFi 2.4GHz + 5GHz" },
+      { "type": "log", "message": "wifi-padronizacao-completa: padronizando WiFi 2.4GHz + 5GHz (TR-098)" },
       // 2.4GHz
       { "type": "setParameter", "path": "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.Enable", "value": true },
       { "type": "setParameter", "path": "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.Standard", "value": "b,g,n" },
@@ -351,6 +383,31 @@ const provisions = [
       { "type": "setParameter", "path": "InternetGatewayDevice.LANDevice.1.WLANConfiguration.5.Standard", "value": "a,n,ac" },
       { "type": "setParameter", "path": "InternetGatewayDevice.LANDevice.1.WLANConfiguration.5.BandWidth", "value": "Auto" }
     ]
+  },
+  {
+    "name": "wifi-padronizacao-completa-tplink",
+    "type": "provision",
+    "channel": "default",
+    "precondition": "Manufacturer = \"TP-Link\"",
+    "actions": [
+      { "type": "log", "message": "wifi-padronizacao-completa-tplink: padronizando WiFi 2.4GHz + 5GHz (TR-181)" },
+      // 2.4GHz instance 1
+      { "type": "setParameter", "path": "Device.WiFi.SSID.1.Enable", "value": true },
+      { "type": "setParameter", "path": "Device.WiFi.AccessPoint.1.Security.X_TP_PreSharedKey", "value": "alemnet123" },
+      { "type": "setParameter", "path": "Device.WiFi.AccessPoint.1.Enable", "value": true },
+      // 5GHz instances 2-6
+      { "type": "setParameter", "path": "Device.WiFi.SSID.2.Enable", "value": true },
+      { "type": "setParameter", "path": "Device.WiFi.AccessPoint.2.Enable", "value": true },
+      { "type": "setParameter", "path": "Device.WiFi.SSID.3.Enable", "value": true },
+      { "type": "setParameter", "path": "Device.WiFi.AccessPoint.3.Enable", "value": true },
+      { "type": "setParameter", "path": "Device.WiFi.SSID.4.Enable", "value": true },
+      { "type": "setParameter", "path": "Device.WiFi.AccessPoint.4.Security.X_TP_PreSharedKey", "value": "alemnet123" },
+      { "type": "setParameter", "path": "Device.WiFi.AccessPoint.4.Enable", "value": true },
+      { "type": "setParameter", "path": "Device.WiFi.SSID.5.Enable", "value": true },
+      { "type": "setParameter", "path": "Device.WiFi.AccessPoint.5.Enable", "value": true },
+      { "type": "setParameter", "path": "Device.WiFi.SSID.6.Enable", "value": true },
+      { "type": "setParameter", "path": "Device.WiFi.AccessPoint.6.Enable", "value": true }
+    ]
   }
 ];
 
@@ -359,22 +416,43 @@ const presets = [
     "name": "preset-wifi-padronizacao-completa",
     "type": "preset",
     "channel": "default",
-    "precondition": null,
+    "precondition": "Manufacturer <> \"TP-Link\"",
     "script": "wifi-padronizacao-completa"
+  },
+  {
+    "name": "preset-wifi-padronizacao-completa-tplink",
+    "type": "preset",
+    "channel": "default",
+    "precondition": "Manufacturer = \"TP-Link\"",
+    "script": "wifi-padronizacao-completa-tplink"
   },
   {
     "name": "preset-wifi5g-padronizacao",
     "type": "preset",
     "channel": "bootstrap",
-    "precondition": null,
+    "precondition": "Manufacturer <> \"TP-Link\"",
     "script": "wifi5g-padronizacao"
+  },
+  {
+    "name": "preset-wifi5g-padronizacao-tplink",
+    "type": "preset",
+    "channel": "bootstrap",
+    "precondition": "Manufacturer = \"TP-Link\"",
+    "script": "wifi5g-padronizacao-tplink"
   },
   {
     "name": "preset-wifi2g-padronizacao",
     "type": "preset",
     "channel": "bootstrap",
-    "precondition": null,
+    "precondition": "Manufacturer <> \"TP-Link\"",
     "script": "wifi2g-padronizacao"
+  },
+  {
+    "name": "preset-wifi2g-padronizacao-tplink",
+    "type": "preset",
+    "channel": "bootstrap",
+    "precondition": "Manufacturer = \"TP-Link\"",
+    "script": "wifi2g-padronizacao-tplink"
   }
 ];
 

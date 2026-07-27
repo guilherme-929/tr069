@@ -538,9 +538,18 @@ export class CwmpService {
         const reportedParams = Object.keys(paramMap);
         const hasTR181 = reportedParams.some(k => k.startsWith('Device.'));
         const hasTR098 = reportedParams.some(k => k.startsWith('InternetGatewayDevice.'));
-        deviceDataModel = hasTR181 && !hasTR098 ? 'TR-181'
-          : hasTR098 && !hasTR181 ? 'TR-098'
-          : null;
+        const normalizedManufacturer = (manufacturer || '').toLowerCase();
+        const isKnownTR181 = normalizedManufacturer.includes('tp-link') || normalizedManufacturer.includes('tplink');
+        const isKnownTR098 = normalizedManufacturer.includes('zte') || normalizedManufacturer.includes('huawei');
+        if (hasTR181 && !hasTR098) {
+          deviceDataModel = 'TR-181';
+        } else if (hasTR098 && !hasTR181) {
+          deviceDataModel = 'TR-098';
+        } else if (hasTR181 && hasTR098) {
+          // Both namespaces detected — use manufacturer heuristics:
+          // TP-Link → TR-181, ZTE/Huawei → TR-098
+          deviceDataModel = isKnownTR181 ? 'TR-181' : isKnownTR098 ? 'TR-098' : 'TR-098';
+        }
       }
 
       // Filter provision params to match the device's data model namespace.
