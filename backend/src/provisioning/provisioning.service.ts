@@ -38,11 +38,11 @@ export class ProvisioningService {
       }
     }
 
-    for (let i = 1; i <= 4; i++) {
+    for (let i = 1; i <= 8; i++) {
       const ssid = parameters['Device.WiFi.SSID.' + i + '.SSID'];
       if (!ssid || ssid === ssid24) continue;
       const band = parameters['Device.WiFi.AccessPoint.' + i + '.OperatingFrequencyBand'] || '';
-      if (band.includes('5GHz') || band.includes('5') || ssid.includes('-5G')) {
+      if (band.includes('5GHz') || band.includes('5') || ssid.includes('-5G') || i >= 5) {
         this.logger.log('[WIFI-5G] Auto-discovered TR-181 5GHz instance ' + i + ' for ' + deviceModelName + ' (SSID=' + ssid + ')');
         return i;
       }
@@ -157,10 +157,12 @@ export class ProvisioningService {
     const ssid5g = wifiConfig.ssid5g || wifiConfig.ssid;
     const pass5g = wifiConfig.password5g || wifiConfig.password;
 
-    const isTPLink = (device.model?.manufacturer || device.modelName || '').toLowerCase().includes('tp-link')
+    const isTPLink = (device.model?.manufacturer || device.manufacturer || device.modelName || '').toLowerCase().includes('tp-link')
+      || (device.model?.manufacturer || device.manufacturer || device.modelName || '').toLowerCase().includes('tplink')
       || (device.modelName || '').toLowerCase().includes('tp-link')
       || (device.modelName || '').toLowerCase().includes('xc220')
-      || (device.modelName || '').toLowerCase().includes('xx530');
+      || (device.modelName || '').toLowerCase().includes('xx530')
+      || (device.modelName || '').toLowerCase().includes('archer');
 
     if (ssid2g && pass2g) {
       if (!dataModel || dataModel === 'TR-098') {

@@ -1206,16 +1206,18 @@ export class CwmpService {
       k.startsWith('InternetGatewayDevice.LANDevice.1.WIFI.'),
     );
     const isTPLink = (device.manufacturer || '').toLowerCase().includes('tp-link')
+      || (device.manufacturer || '').toLowerCase().includes('tplink')
       || (device.modelName || '').toLowerCase().includes('tp-link')
+      || (device.modelName || '').toLowerCase().includes('tplink')
       || (device.modelName || '').toLowerCase().includes('xc220')
       || (device.modelName || '').toLowerCase().includes('xx530')
+      || (device.modelName || '').toLowerCase().includes('archer')
       || Object.keys(currentParams).some((k) => k.includes('X_TP_'));
-    // Default to the TR-098 WLANConfiguration.* namespace (the spec standard
-    // that this ZTE fleet implements). Only use WIFI.* / Device.WiFi.* when the
-    // cache already confirms the CPE exposes those namespaces, otherwise the
-    // CPE rejects SetParameterValues with SOAP Fault 9005.
+    const isZTE = (device.manufacturer || '').toLowerCase().includes('zte')
+      || (device.modelName || '').toLowerCase().includes('zte')
+      || Object.keys(currentParams).some((k) => k.includes('X_ZTE-COM_'));
+
     // Determine namespace per-instance, not just per-device.
-    // ZTE F670L exposes WLANConfiguration.5 for 5GHz but may not expose WIFI.SSID.5.
     const checkInstance = (prefix: string) =>
       Object.keys(currentParams).some((k) =>
         k.startsWith(prefix.replace('{i}', String(instance))),
@@ -1229,19 +1231,19 @@ export class CwmpService {
       wifiParams = [
         { name: `InternetGatewayDevice.LANDevice.1.WIFI.SSID.${instance}.SSID`, value: params.ssid },
         { name: `InternetGatewayDevice.LANDevice.1.WIFI.SSID.${instance}.Enable`, value: '1' },
-        { name: `InternetGatewayDevice.LANDevice.1.WIFI.AccessPoint.${instance}.Security.KeyPassphrase`, value: params.password },
-        { name: `InternetGatewayDevice.LANDevice.1.WIFI.AccessPoint.${instance}.SSID`, value: params.ssid },
-        { name: `InternetGatewayDevice.LANDevice.1.WIFI.AccessPoint.${instance}.Enable`, value: '1' },
       ];
+      if (currentParams[`InternetGatewayDevice.LANDevice.1.WIFI.AccessPoint.${instance}.Security.KeyPassphrase`] !== undefined) {
+        wifiParams.push({ name: `InternetGatewayDevice.LANDevice.1.WIFI.AccessPoint.${instance}.Security.KeyPassphrase`, value: params.password });
+      }
+      if (currentParams[`InternetGatewayDevice.LANDevice.1.WLANConfiguration.${instance}.KeyPassphrase`] !== undefined || instHasWLAN) {
+        wifiParams.push({ name: `InternetGatewayDevice.LANDevice.1.WLANConfiguration.${instance}.KeyPassphrase`, value: params.password });
+      }
     } else if (instHasTR181) {
       wifiParams = [
         { name: `Device.WiFi.SSID.${instance}.SSID`, value: params.ssid },
         { name: `Device.WiFi.SSID.${instance}.Enable`, value: '1' },
         { name: `Device.WiFi.AccessPoint.${instance}.Security.KeyPassphrase`, value: params.password },
-        // TP-Link CPEs (XX530v etc.) reject KeyPassphrase on some firmware
-        // versions — set X_TP_PreSharedKey as the vendor-specific equivalent.
         ...(isTPLink ? [{ name: `Device.WiFi.AccessPoint.${instance}.Security.X_TP_PreSharedKey`, value: params.password }] : []),
-        { name: `Device.WiFi.AccessPoint.${instance}.SSID`, value: params.ssid },
         { name: `Device.WiFi.AccessPoint.${instance}.Enable`, value: '1' },
       ];
     } else if (instHasWLAN) {
@@ -1252,15 +1254,13 @@ export class CwmpService {
       ];
     } else {
       // Fallback to per-device detection
-      const useZTE = hasZTE;
-      const useTR181 = hasTR181 && !hasZTE && !hasWLAN;
+      const useZTE = isZTE || hasZTE;
+      const useTR181 = (isTPLink || hasTR181) && !useZTE && !hasWLAN;
       if (useZTE) {
         wifiParams = [
-          { name: `InternetGatewayDevice.LANDevice.1.WIFI.SSID.${instance}.SSID`, value: params.ssid },
-          { name: `InternetGatewayDevice.LANDevice.1.WIFI.SSID.${instance}.Enable`, value: '1' },
-          { name: `InternetGatewayDevice.LANDevice.1.WIFI.AccessPoint.${instance}.Security.KeyPassphrase`, value: params.password },
-          { name: `InternetGatewayDevice.LANDevice.1.WIFI.AccessPoint.${instance}.SSID`, value: params.ssid },
-          { name: `InternetGatewayDevice.LANDevice.1.WIFI.AccessPoint.${instance}.Enable`, value: '1' },
+          { name: `InternetGatewayDevice.LANDevice.1.WLANConfiguration.${instance}.SSID`, value: params.ssid },
+          { name: `InternetGatewayDevice.LANDevice.1.WLANConfiguration.${instance}.KeyPassphrase`, value: params.password },
+          { name: `InternetGatewayDevice.LANDevice.1.WLANConfiguration.${instance}.Enable`, value: '1' },
         ];
       } else if (useTR181) {
         wifiParams = [
@@ -1474,13 +1474,17 @@ export class CwmpService {
 
     // Detect TP-Link by manufacturer or X_TP_ vendor params
     const isTPLink = (device.manufacturer || '').toLowerCase().includes('tp-link')
+      || (device.manufacturer || '').toLowerCase().includes('tplink')
       || (device.modelName || '').toLowerCase().includes('tp-link')
+      || (device.modelName || '').toLowerCase().includes('tplink')
       || (device.modelName || '').toLowerCase().includes('xc220')
       || (device.modelName || '').toLowerCase().includes('xx530')
+      || (device.modelName || '').toLowerCase().includes('archer')
       || allKnownKeys.some((k) => k.includes('X_TP_'));
 
     // Detect ZTE by manufacturer or X_ZTE-COM_ vendor params
     const isZTE = (device.manufacturer || '').toLowerCase().includes('zte')
+      || (device.modelName || '').toLowerCase().includes('zte')
       || allKnownKeys.some((k) => k.includes('X_ZTE-COM_'));
 
     // When both TR-181 and TR-098 are detected, count SSID instances to

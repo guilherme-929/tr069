@@ -1,4 +1,4 @@
-﻿import { Injectable, Logger, OnModuleInit, HttpException, HttpStatus } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit, HttpException, HttpStatus } from '@nestjs/common';
 import * as http from 'http';
 import * as https from 'https';
 import { PrismaService } from '../common/prisma.service';
@@ -86,7 +86,7 @@ export class AcsService implements OnModuleInit {
 
         const xmlResponse = await this.cwmp.handleCwmp(body, serial || undefined, undefined, clientIp);
         const responseWithCorrectId = requestCwmpId
-          ? xmlResponse.replace(/(<cwmp:ID[^>]*>)[^<]+(<\/cwmp:ID>)/, `$1${requestCwmpId}$2`)
+          ? xmlResponse.replace(/(<(?:cwmp|soap|soapenv|SOAP-ENV)?:?ID[^>]*>)[^<]+(<\/(?:cwmp|soap|soapenv|SOAP-ENV)?:?ID>)/i, `$1${requestCwmpId}$2`)
           : xmlResponse;
 
         const isInformResponse = responseWithCorrectId.includes('InformResponse') || responseWithCorrectId.includes('cwmp:InformResponse');
@@ -125,7 +125,7 @@ export class AcsService implements OnModuleInit {
             const isReconnection = lastRespAt > 0 && lastRespAt < recentThreshold;
 
             if (isReconnection) {
-              slog(`Device ${serial} reconnected (DB flag, last response >5 min ago) â€” checking pending tasks`);
+              slog(`Device ${serial} reconnected (DB flag, last response >5 min ago) — checking pending tasks`);
               // Clear the flag so next Inform won't re-trigger
               await this.clearLastInformResponseFlag(dev);
               // Fail any IN_PROGRESS tasks from the previous session
@@ -137,62 +137,10 @@ export class AcsService implements OnModuleInit {
             } else {
               // First Inform or periodic - set flag for next reconnect
               await this.setLastInformResponseFlag(dev);
-              // Also try to deliver pending tasks created before this Inform
-              // (handles CPEs that never send empty POST)
-              const oldPending = await this.prisma.task.count({
-                where: { deviceId: dev.id, status: 'PENDING', createdAt: { lt: new Date(Date.now() - 30000) } },
-              });
-              if (oldPending > 0 && await this.trySendPendingTask(dev, res)) {
-                slog(`Old pending task sent to device ${serial} (inline fallback)`);
-                await this.clearLastInformResponseFlag(dev);
-                return;
-              }
             }
           }
         }
 
-        // Multipart MIME fallback: include first pending task with InformResponse
-        // for CPEs that never send empty POST (e.g., some TP-Link).
-        if (serial && isInformResponse) {
-          const dev = await this.prisma.device.findUnique({ where: { serial } });
-          if (dev) {
-            const mpPending = await this.prisma.task.findFirst({
-              where: { deviceId: dev.id, status: 'PENDING' },
-              orderBy: { createdAt: 'asc' },
-            });
-            if (mpPending) {
-              const mpAttempts = (mpPending.attempts || 0) + 1;
-              const mpMaxAttempts = mpPending.maxAttempts || 5;
-              if (mpAttempts <= mpMaxAttempts) {
-                await this.prisma.task.update({
-                  where: { id: mpPending.id },
-                  data: { status: 'IN_PROGRESS', attempts: mpAttempts },
-                });
-                const mpCmdXml = await this.cwmp.buildCwmpCommand(mpPending, dev.id);
-                const mpBoundary = 'TR069-MIME-Boundary-' + Date.now().toString(36);
-                const crlf = String.fromCharCode(13,10);
-                const mpCmdClean = mpCmdXml.replace(/^<\?xml[^>]*>\s*/, '');
-                const mpBody = '--' + mpBoundary + crlf
-                  + 'Content-Type: text/xml; charset=utf-8' + crlf
-                  + 'Content-Transfer-Encoding: 7bit' + crlf
-                  + crlf
-                  + responseWithCorrectId + crlf
-                  + '--' + mpBoundary + crlf
-                  + 'Content-Type: text/xml; charset=utf-8' + crlf
-                  + 'Content-Transfer-Encoding: 7bit' + crlf
-                  + crlf
-                  + mpCmdClean + crlf
-                  + '--' + mpBoundary + '--';
-                res.writeHead(200, {
-                  'Content-Type': 'multipart/mixed; boundary="' + mpBoundary + '"',
-                });
-                res.end(mpBody);
-                console.log('Multipart MIME sent to ' + serial);
-                return;
-              }
-            }
-          }
-        }
         res.writeHead(200, {
           'Content-Type': 'text/xml; charset=utf-8',
           'SOAPServer': 'TR-069 ACS/1.0',
@@ -315,7 +263,7 @@ export class AcsService implements OnModuleInit {
   }
 
   private extractCwmpId(xml: string): string | null {
-    const match = xml.match(/<cwmp:ID[^>]*>([^<]+)<\/cwmp:ID>/);
+    const match = xml.match(/<(?:cwmp|soap|soapenv|SOAP-ENV)?:?ID[^>]*>([^<]+)<\/(?:cwmp|soap|soapenv|SOAP-ENV)?:?ID>/i);
     return match ? match[1] : null;
   }
 
