@@ -24,9 +24,10 @@ export class TenantController {
   @Patch('settings')
   updateSettings(
     @CurrentUser('tenantId') tenantId: string,
+    @CurrentUser('id') actorId: string,
     @Body() body: { acsUsername: string; acsPassword: string },
   ) {
-    return this.tenantService.updateAcsCredentials(tenantId, body.acsUsername, body.acsPassword);
+    return this.tenantService.updateAcsCredentials(tenantId, actorId, body.acsUsername, body.acsPassword);
   }
 
   @Roles(Role.ADMIN)

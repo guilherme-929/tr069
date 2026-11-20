@@ -257,16 +257,19 @@ export class ProvisioningService {
 
   async getTasks(tenantId: string, query: { page?: number; limit?: number; status?: string; type?: string }) {
     const page = parseInt(query.page as any, 10) || 1;
-    const limit = parseInt(query.limit as any, 10) || 20;
+    const limit = Math.min(parseInt(query.limit as any, 10) || 20, 200);
     const skip = (page - 1) * limit;
     const where: any = { tenantId };
     if (query.type) where.type = query.type;
-    if (query.status) where.status = query.status;
+    if (query.status) {
+      const list = String(query.status).split(',').map((x) => x.trim()).filter(Boolean);
+      where.status = list.length > 1 ? { in: list } : list[0];
+    }
 
     const [data, total] = await Promise.all([
       this.prisma.task.findMany({
         where, skip, take: limit, orderBy: { createdAt: 'desc' },
-        include: { device: { select: { serial: true, modelName: true } } },
+        include: { device: { select: { id: true, serial: true, modelName: true } } },
       }),
       this.prisma.task.count({ where }),
     ]);

@@ -1,56 +1,42 @@
 import { PrismaClient, Role, FirmwareStatus, DeviceStatus } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
+import { generateTemporaryPassword } from '../src/auth/password-policy';
 
 const prisma = new PrismaClient();
 
 async function main() {
   console.log('🌱 Seeding database...');
 
-  const tenant = await prisma.tenant.findFirst({ where: { slug: 'default-isp' } });
-  if (tenant) {
+  const existing = await prisma.tenant.findFirst({ where: { slug: 'default-isp' } });
+  if (existing) {
     console.log('📋 Database already has seed data, skipping...');
     return;
   }
 
-  const adminPassword = await bcrypt.hash('admin123', 12);
-  const techPassword = await bcrypt.hash('tech123', 12);
-  const operPassword = await bcrypt.hash('oper123', 12);
+  const tenant = await prisma.tenant.create({
+    data: { name: process.env.SEED_TENANT_NAME || 'Provedor', slug: 'default-isp' },
+  });
 
-  const admin = await prisma.user.upsert({
-    where: { email: 'admin@acs.local' },
-    update: {},
-    create: {
-      email: 'admin@acs.local',
-      password: adminPassword,
-      name: 'Admin Principal',
+  // Administrador inicial com senha aleatória (exibida uma única vez) e troca
+  // obrigatória no primeiro acesso. Nunca usar senhas fixas conhecidas.
+  const adminEmail = (process.env.SEED_ADMIN_EMAIL || 'admin@acs.local').toLowerCase();
+  const adminPlain = process.env.SEED_ADMIN_PASSWORD || generateTemporaryPassword();
+  const admin = await prisma.user.create({
+    data: {
+      email: adminEmail,
+      password: await bcrypt.hash(adminPlain, 12),
+      name: 'Administrador',
       role: Role.ADMIN,
+      mustChangePassword: true,
       tenantId: tenant.id,
     },
   });
-
-  await prisma.user.upsert({
-    where: { email: 'tecnico@acs.local' },
-    update: {},
-    create: {
-      email: 'tecnico@acs.local',
-      password: techPassword,
-      name: 'Técnico Suporte',
-      role: Role.TECHNICIAN,
-      tenantId: tenant.id,
-    },
-  });
-
-  await prisma.user.upsert({
-    where: { email: 'operador@acs.local' },
-    update: {},
-    create: {
-      email: 'operador@acs.local',
-      password: operPassword,
-      name: 'Operador NOC',
-      role: Role.OPERATOR,
-      tenantId: tenant.id,
-    },
-  });
+  console.log('');
+  console.log('🔐 Administrador inicial criado:');
+  console.log(`   e-mail: ${adminEmail}`);
+  console.log(`   senha temporária: ${adminPlain}`);
+  console.log('   (será exigida a troca no primeiro acesso)');
+  console.log('');
 
   const models = [
     { manufacturer: 'ZTE', name: 'F660v8', hwVersion: 'v1.2.0', dataModel: 'TR-181', defaultParameters: { 'Device.ManagementServer.URL': 'http://acs.local:7547/cwmp', 'Device.ManagementServer.PeriodicInformInterval': '300' } },

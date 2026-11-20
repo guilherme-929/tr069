@@ -1,4 +1,6 @@
 import { Controller, Get, Post, Patch, Put, Delete, Param, Body, UseGuards, Query } from '@nestjs/common';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { pick } from '../common/pick';
 import { ApiTags, ApiBearerAuth } from '@nestjs/swagger';
 import { ScriptsService } from './scripts.service';
 import { ProvisionsEngineService } from './provisions-engine.service';
@@ -161,21 +163,39 @@ export class ScriptsController {
       actions?: any;
     },
   ) {
-    return this.scriptsService.create({ ...body, tenantId });
+    return this.scriptsService.create({ ...cleanScript(body, true), tenantId } as any);
   }
 
   @Roles(Role.ADMIN)
   @Patch('api/scripts/:id')
-  update(
+  async update(
     @Param('id') id: string,
     @Body() body: any,
+    @CurrentUser('tenantId') tenantId: string,
   ) {
-    return this.scriptsService.update(id, body);
+    await this.ownScript(id, tenantId);
+    return this.scriptsService.update(id, cleanScript(body, false));
   }
 
   @Roles(Role.ADMIN)
   @Delete('api/scripts/:id')
-  delete(@Param('id') id: string) {
+  async delete(@Param('id') id: string, @CurrentUser('tenantId') tenantId: string) {
+    await this.ownScript(id, tenantId);
     return this.scriptsService.delete(id);
   }
+
+  private async ownScript(id: string, tenantId: string) {
+    const script = await this.scriptsService.findOne(id);
+    if (!script || script.tenantId !== tenantId) throw new NotFoundException('Script não encontrado');
+  }
+}
+
+/** Campos editáveis de um script/preset (evita gravar tenantId/id vindos do corpo). */
+function cleanScript(body: any, creating: boolean) {
+  const out: Record<string, any> = pick(body, ['name', 'type', 'channel', 'precondition', 'script', 'actions', 'enabled']);
+  if (out.type !== undefined && !['provision', 'preset'].includes(out.type)) throw new BadRequestException('Tipo inválido');
+  if (out.channel !== undefined && !['bootstrap', 'default', 'inform'].includes(out.channel)) throw new BadRequestException('Canal inválido');
+  if (out.actions !== undefined && out.actions !== null && !Array.isArray(out.actions)) throw new BadRequestException('Ações devem ser uma lista');
+  if (creating && !String(out.name || '').trim()) throw new BadRequestException('Informe o nome');
+  return out;
 }

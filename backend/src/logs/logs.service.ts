@@ -18,7 +18,7 @@ export class LogsService {
     },
   ) {
     const page = parseInt(query.page as any, 10) || 1;
-    const limit = parseInt(query.limit as any, 10) || 50;
+    const limit = Math.min(parseInt(query.limit as any, 10) || 50, 200);
     const skip = (page - 1) * limit;
     const where: any = { tenantId };
 
@@ -47,8 +47,13 @@ export class LogsService {
   }
 
   async export(tenantId: string, query: any) {
+    // Só filtros conhecidos e sempre restrito ao tenant do usuário (antes os
+    // parâmetros da URL iam direto para o where, inclusive "tenantId").
+    const where: any = { tenantId };
+    if (typeof query?.action === 'string' && query.action) where.action = query.action;
+    if (typeof query?.entity === 'string' && query.entity) where.entity = query.entity;
     const logs = await this.prisma.log.findMany({
-      where: { tenantId, ...query },
+      where,
       orderBy: { createdAt: 'desc' },
       take: 1000,
     });

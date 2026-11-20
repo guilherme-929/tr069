@@ -1,224 +1,166 @@
-import { useState, useEffect } from 'react';
-import api from '../lib/api';
-import { Save, Plus, Trash2, Edit3, X, Check, Settings as SettingsIcon } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Plus, FileJson, Edit2, Trash2, Check, X, RotateCcw } from 'lucide-react';
+import api, { apiErrorMessage } from '../lib/api';
+import { Button, Card, EmptyState, Field, Modal, PageHeader, Pill, Spinner, inputClass } from '../components/ui';
+import { confirmDialog, toast } from '../stores/uiStore';
 
-interface ConfigEntry {
-  id: string;
-  key: string;
-  value: string;
-  category: string;
-  description: string | null;
-  enabled: boolean;
+interface Entry { id: string; key: string; value: string; category: string; description: string | null }
+
+const CATEGORIES: Record<string, string> = {
+  general: 'Geral',
+  cwmp: 'TR-069',
+  device: 'Equipamentos',
+  virtual: 'Parâmetros virtuais',
+  ui: 'Interface',
+};
+
+/** Chaves conhecidas, com explicação em português. */
+const KNOWN: Record<string, string> = {
+  'acs.public.url': 'URL pública do ACS gravada nos equipamentos pelo auto-provisionamento',
+  'cwmp.inform.interval': 'Intervalo de Inform (s) aplicado pelo auto-provisionamento',
+  'cwmp.connectionRequestTimeout': 'Tempo máximo (ms) do connection request',
+  'device.default.periodicInformEnable': 'Ativar Inform periódico no auto-provisionamento',
+};
+
+function NewEntry({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {
+  const [form, setForm] = useState({ key: '', value: '', category: 'general', description: '' });
+  const [saving, setSaving] = useState(false);
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      await api.post('/config', { ...form, key: form.key.trim(), description: form.description || undefined });
+      toast.success('Configuração criada');
+      onSaved();
+    } catch (err) {
+      toast.error(apiErrorMessage(err, 'Não foi possível criar'));
+    }
+    setSaving(false);
+  };
+  return (
+    <Modal title="Nova configuração" onClose={onClose}>
+      <form onSubmit={submit} className="space-y-4">
+        <Field label="Chave" htmlFor="sc-key"><input id="sc-key" className={`${inputClass} font-mono`} value={form.key} onChange={(e) => setForm({ ...form, key: e.target.value })} placeholder="ex.: cwmp.inform.interval" required autoFocus /></Field>
+        <Field label="Valor" htmlFor="sc-value"><input id="sc-value" className={`${inputClass} font-mono`} value={form.value} onChange={(e) => setForm({ ...form, value: e.target.value })} /></Field>
+        <Field label="Categoria" htmlFor="sc-cat">
+          <select id="sc-cat" className={inputClass} value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })}>
+            {Object.entries(CATEGORIES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+          </select>
+        </Field>
+        <Field label="Descrição" htmlFor="sc-desc"><input id="sc-desc" className={inputClass} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} /></Field>
+        <div className="flex justify-end gap-2 pt-2">
+          <Button type="button" variant="ghost" onClick={onClose}>Cancelar</Button>
+          <Button type="submit" variant="primary" loading={saving}>Criar</Button>
+        </div>
+      </form>
+    </Modal>
+  );
 }
 
 export default function SystemConfig() {
-  const [configs, setConfigs] = useState<ConfigEntry[]>([]);
+  const [rows, setRows] = useState<Entry[]>([]);
   const [category, setCategory] = useState('');
   const [loading, setLoading] = useState(true);
-  const [message, setMessage] = useState('');
-
-  // New config form
-  const [newKey, setNewKey] = useState('');
-  const [newValue, setNewValue] = useState('');
-  const [newCategory, setNewCategory] = useState('general');
-  const [newDescription, setNewDescription] = useState('');
-
-  // Edit state
+  const [creating, setCreating] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editValue, setEditValue] = useState('');
 
-  const loadConfigs = async () => {
-    try {
-      const params = category ? `?category=${category}` : '';
-      const { data } = await api.get(`/config${params}`);
-      setConfigs(data);
-    } catch (err: any) {
-      setMessage('Failed to load configs');
-    }
-    setLoading(false);
+  const load = () => {
+    setLoading(true);
+    api.get('/config', { params: { category: category || undefined } })
+      .then(({ data }) => setRows((data || []).filter((e: Entry) => e.category !== 'virtual')))
+      .catch((err) => toast.error(apiErrorMessage(err, 'Não foi possível carregar')))
+      .finally(() => setLoading(false));
   };
+  useEffect(load, [category]);
 
-  useEffect(() => { loadConfigs(); }, [category]);
-
-  const addConfig = async () => {
-    if (!newKey.trim()) return;
+  const save = async (e: Entry) => {
     try {
-      await api.post('/config', { key: newKey, value: newValue, category: newCategory, description: newDescription });
-      setMessage('Config created');
-      setNewKey(''); setNewValue(''); setNewDescription('');
-      loadConfigs();
-    } catch (err: any) {
-      setMessage(err.response?.data?.message || 'Failed to create config');
-    }
-  };
-
-  const updateConfig = async (id: string) => {
-    try {
-      await api.patch(`/config/${id}`, { value: editValue });
-      setMessage('Config updated');
+      await api.patch(`/config/${e.id}`, { value: editValue });
+      toast.success(`${e.key} atualizado`);
       setEditingId(null);
-      loadConfigs();
-    } catch (err: any) {
-      setMessage(err.response?.data?.message || 'Failed to update config');
+      load();
+    } catch (err) {
+      toast.error(apiErrorMessage(err));
     }
   };
 
-  const deleteConfig = async (id: string) => {
-    if (!confirm('Delete this config entry?')) return;
+  const remove = async (e: Entry) => {
+    if (!(await confirmDialog({ title: 'Excluir configuração', message: `Excluir "${e.key}"? O sistema volta a usar o valor padrão.`, confirmLabel: 'Excluir', danger: true }))) return;
     try {
-      await api.delete(`/config/${id}`);
-      setMessage('Config deleted');
-      loadConfigs();
-    } catch (err: any) {
-      setMessage(err.response?.data?.message || 'Failed to delete config');
+      await api.delete(`/config/${e.id}`);
+      toast.success('Configuração excluída');
+      load();
+    } catch (err) {
+      toast.error(apiErrorMessage(err));
     }
   };
 
-  const categories = ['all', 'general', 'cwmp', 'device', 'ui'];
-  const filtered = category && category !== 'all' ? configs : configs;
+  const restore = async () => {
+    if (!(await confirmDialog({ title: 'Restaurar padrões', message: 'Cria as configurações padrão que estiverem faltando. Valores existentes não são alterados.', confirmLabel: 'Restaurar' }))) return;
+    try {
+      await api.post('/config/seed', {});
+      toast.success('Configurações padrão restauradas');
+      load();
+    } catch (err) {
+      toast.error(apiErrorMessage(err));
+    }
+  };
 
   return (
-    <div className="h-full">
-      <div className="mb-6">
-        <h1 className="text-2xl font-black text-slate-900 dark:text-white">Configurações do Sistema</h1>
-        <p className="text-sm text-slate-500 mt-1">Gerencie as configurações de chave/valor do sistema (baseado no GenieACS Config)</p>
-      </div>
+    <div className="space-y-5">
+      <PageHeader title="Configuração avançada" subtitle="Valores internos usados pelo provisionamento automático. Credenciais TR-069 ficam em Configurações."
+        actions={<>
+          <Button icon={RotateCcw} onClick={restore}>Restaurar padrões</Button>
+          <Button variant="primary" icon={Plus} onClick={() => setCreating(true)}>Nova configuração</Button>
+        </>} />
 
-      <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-6 mb-6">
-        <div className="flex items-center gap-3 mb-6">
-          <div className="w-10 h-10 bg-primary/10 rounded-xl flex items-center justify-center">
-            <SettingsIcon size={20} className="text-primary" />
-          </div>
-          <div>
-            <h3 className="text-base font-bold text-slate-900 dark:text-white">System Config</h3>
-            <p className="text-xs text-slate-500">Key-value store for system-wide configuration</p>
-          </div>
-        </div>
-
-        {/* Category filter */}
-        <div className="flex gap-2 mb-4">
-          {categories.map(c => (
-            <button key={c} onClick={() => setCategory(c === 'all' ? '' : c)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
-                (category === c) || (!category && c === 'all')
-                  ? 'bg-primary text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-500 hover:bg-slate-200'
-              }`}
-            >
-              {c.charAt(0).toUpperCase() + c.slice(1)}
+      <Card padded={false}>
+        <div className="p-4 border-b border-slate-100 dark:border-slate-800 flex flex-wrap gap-2" role="group" aria-label="Filtrar por categoria">
+          {[['', 'Todas'], ...Object.entries(CATEGORIES).filter(([k]) => k !== 'virtual')].map(([k, label]) => (
+            <button key={k} onClick={() => setCategory(k)} aria-pressed={category === k}
+              className={`px-3 py-1.5 rounded-lg text-sm font-semibold ${category === k ? 'bg-primary text-white' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}>
+              {label}
             </button>
           ))}
         </div>
-
-        {message && (
-          <div className="mb-4 p-3 bg-slate-50 dark:bg-slate-800 rounded-lg text-sm text-slate-600 dark:text-slate-300">
-            {message}
-          </div>
-        )}
-
-        {/* Config table */}
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b border-slate-200 dark:border-slate-700">
-                <th className="text-left py-3 px-2 text-xs font-bold text-slate-400 uppercase">Key</th>
-                <th className="text-left py-3 px-2 text-xs font-bold text-slate-400 uppercase">Value</th>
-                <th className="text-left py-3 px-2 text-xs font-bold text-slate-400 uppercase">Category</th>
-                <th className="text-right py-3 px-2 text-xs font-bold text-slate-400 uppercase">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filtered.length === 0 ? (
-                <tr><td colSpan={4} className="py-8 text-center text-sm text-slate-400">No config entries found. Add one below.</td></tr>
-              ) : filtered.map(cfg => (
-                <tr key={cfg.id} className="border-b border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/50">
-                  <td className="py-3 px-2 font-mono text-xs text-slate-800 dark:text-slate-200">{cfg.key}</td>
-                  <td className="py-3 px-2">
-                    {editingId === cfg.id ? (
-                      <div className="flex gap-2">
-                        <input
-                          type="text" value={editValue}
-                          onChange={e => setEditValue(e.target.value)}
-                          className="flex-1 px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-mono"
-                        />
-                        <button onClick={() => updateConfig(cfg.id)} className="text-green-500 hover:text-green-700"><Check size={14} /></button>
-                        <button onClick={() => setEditingId(null)} className="text-red-500 hover:text-red-700"><X size={14} /></button>
-                      </div>
-                    ) : (
-                      <span className="text-xs font-mono text-slate-600 dark:text-slate-400 break-all">{cfg.value}</span>
-                    )}
-                  </td>
-                  <td className="py-3 px-2">
-                    <span className="text-[10px] font-bold uppercase text-slate-400 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded">{cfg.category}</span>
-                  </td>
-                  <td className="py-3 px-2 text-right">
-                    <div className="flex items-center justify-end gap-1">
-                      <button onClick={() => { setEditingId(cfg.id); setEditValue(cfg.value); }}
-                        className="p-1.5 text-slate-400 hover:text-primary rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800">
-                        <Edit3 size={14} />
-                      </button>
-                      <button onClick={() => deleteConfig(cfg.id)}
-                        className="p-1.5 text-slate-400 hover:text-danger rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800">
-                        <Trash2 size={14} />
-                      </button>
+        {loading ? <Spinner /> : rows.length === 0 ? (
+          <EmptyState icon={FileJson} title="Nenhuma configuração" description="O sistema usa os valores padrão." action={<Button onClick={restore}>Restaurar padrões</Button>} />
+        ) : (
+          <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+            {rows.map((e) => (
+              <li key={e.id} className="flex flex-wrap items-start gap-3 px-5 py-3">
+                <div className="flex-1 min-w-[260px]">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <code className="text-sm font-mono font-semibold text-slate-900 dark:text-white">{e.key}</code>
+                    <Pill tone="neutral" dot={false}>{CATEGORIES[e.category] || e.category}</Pill>
+                  </div>
+                  <p className="text-xs text-slate-500 mt-0.5">{KNOWN[e.key] || e.description || ''}</p>
+                  {editingId === e.id ? (
+                    <div className="flex gap-2 mt-2">
+                      <input value={editValue} onChange={(ev) => setEditValue(ev.target.value)} autoFocus aria-label={`Valor de ${e.key}`}
+                        onKeyDown={(ev) => { if (ev.key === 'Enter') save(e); if (ev.key === 'Escape') setEditingId(null); }}
+                        className={`${inputClass} font-mono text-xs`} />
+                      <button onClick={() => save(e)} className="p-2 rounded-lg text-success hover:bg-success/10" aria-label="Salvar"><Check size={16} /></button>
+                      <button onClick={() => setEditingId(null)} className="p-2 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800" aria-label="Cancelar"><X size={16} /></button>
                     </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
+                  ) : (
+                    <code className="block mt-1 text-xs font-mono text-slate-700 dark:text-slate-300 break-all">{e.value || <span className="text-slate-400">(vazio)</span>}</code>
+                  )}
+                </div>
+                {editingId !== e.id && (
+                  <div className="flex gap-1">
+                    <button onClick={() => { setEditingId(e.id); setEditValue(e.value); }} className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800" aria-label={`Editar ${e.key}`}><Edit2 size={15} /></button>
+                    <button onClick={() => remove(e)} className="p-1.5 rounded-lg text-danger hover:bg-danger/10" aria-label={`Excluir ${e.key}`}><Trash2 size={15} /></button>
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
 
-      {/* Add new config */}
-      <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-6">
-        <div className="flex items-center gap-3 mb-6">
-          <div className="w-10 h-10 bg-green-500/10 rounded-xl flex items-center justify-center">
-            <Plus size={20} className="text-green-500" />
-          </div>
-          <div>
-            <h3 className="text-base font-bold text-slate-900 dark:text-white">Nova Configuração</h3>
-            <p className="text-xs text-slate-500">Adicione uma nova chave/valor ao sistema</p>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div>
-            <label className="block text-xs font-semibold text-slate-500 mb-1">Key</label>
-            <input type="text" value={newKey} onChange={e => setNewKey(e.target.value)}
-              placeholder="ex: acs.default.username"
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-mono focus:ring-2 focus:ring-primary/20 outline-none" />
-          </div>
-          <div>
-            <label className="block text-xs font-semibold text-slate-500 mb-1">Value</label>
-            <input type="text" value={newValue} onChange={e => setNewValue(e.target.value)}
-              placeholder="ex: alemnet"
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-mono focus:ring-2 focus:ring-primary/20 outline-none" />
-          </div>
-          <div>
-            <label className="block text-xs font-semibold text-slate-500 mb-1">Category</label>
-            <select value={newCategory} onChange={e => setNewCategory(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm focus:ring-2 focus:ring-primary/20 outline-none">
-              <option value="general">general</option>
-              <option value="cwmp">cwmp</option>
-              <option value="device">device</option>
-              <option value="ui">ui</option>
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs font-semibold text-slate-500 mb-1">Description</label>
-            <input type="text" value={newDescription} onChange={e => setNewDescription(e.target.value)}
-              placeholder="Descrição opcional"
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm focus:ring-2 focus:ring-primary/20 outline-none" />
-          </div>
-        </div>
-
-        <div className="mt-6 flex items-center gap-3">
-          <button onClick={addConfig}
-            className="flex items-center gap-2 px-5 py-2.5 bg-green-500 text-white rounded-xl text-sm font-bold hover:opacity-90 transition-opacity">
-            <Plus size={16} /> Adicionar Config
-          </button>
-        </div>
-      </div>
+      {creating && <NewEntry onClose={() => setCreating(false)} onSaved={() => { setCreating(false); load(); }} />}
     </div>
   );
 }

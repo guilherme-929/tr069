@@ -1,3 +1,15 @@
+x-genieacs-env: &genieacs-env
+  TZ: America/Sao_Paulo
+  GENIEACS_MONGODB_CONNECTION_URL: mongodb://mongo:27017/genieacs
+  GENIEACS_CWMP_INTERFACE: 0.0.0.0
+  GENIEACS_CWMP_PORT: "7547"
+  GENIEACS_NBI_INTERFACE: 0.0.0.0
+  GENIEACS_NBI_PORT: "7557"
+  GENIEACS_FS_INTERFACE: 0.0.0.0
+  GENIEACS_FS_PORT: "7567"
+  # Endereço que os equipamentos usam para baixar firmware do serviço FS
+  GENIEACS_FS_HOSTNAME: ${GENIEACS_FS_HOSTNAME:-localhost}
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -8,8 +20,9 @@ services:
       POSTGRES_USER: acs
       POSTGRES_PASSWORD: acs_secret
       POSTGRES_DB: tr069_acs
+    # Apenas local no servidor; não expor o banco para a rede
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -39,6 +52,109 @@ services:
     networks:
       - tr069-network
 
+  # MongoDB 4.4: última versão que roda em CPUs sem AVX (ex.: Xeon X5600).
+  # Sem portas publicadas — acessível apenas pela rede Docker.
+  mongo:
+    image: mongo:4.4
+    container_name: tr069-mongo
+    restart: unless-stopped
+    command: ["mongod", "--wiredTigerCacheSizeGB", "0.5"]
+    environment:
+      TZ: America/Sao_Paulo
+    expose:
+      - "27017"
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongo", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - tr069-network
+
+  # Endpoint TR-069 que os equipamentos acessam (ManagementServer.URL)
+  genieacs-cwmp:
+    build: ./docker/genieacs
+    image: tr069-genieacs
+    container_name: tr069-genieacs-cwmp
+    restart: unless-stopped
+    environment:
+      <<: *genieacs-env
+      ACS_AUTH_USERNAME: ${ACS_AUTH_USERNAME}
+      ACS_AUTH_PASSWORD: ${ACS_AUTH_PASSWORD}
+    command: ["sh", "-c", "node /opt/genieacs/bootstrap.js && exec genieacs-cwmp"]
+    ports:
+      - "7547:7547"
+    depends_on:
+      mongo:
+        condition: service_healthy
+    networks:
+      - tr069-network
+
+  # API interna usada pelo backend. NUNCA publicar esta porta.
+  genieacs-nbi:
+    image: tr069-genieacs
+    container_name: tr069-genieacs-nbi
+    restart: unless-stopped
+    environment:
+      <<: *genieacs-env
+    command: ["genieacs-nbi"]
+    expose:
+      - "7557"
+    depends_on:
+      mongo:
+        condition: service_healthy
+      genieacs-cwmp:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:7557/devices/?limit=1').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    networks:
+      - tr069-network
+
+  # Servidor de arquivos (firmware) que os equipamentos baixam
+  genieacs-fs:
+    image: tr069-genieacs
+    container_name: tr069-genieacs-fs
+    restart: unless-stopped
+    environment:
+      <<: *genieacs-env
+    command: ["genieacs-fs"]
+    ports:
+      - "7567:7567"
+    depends_on:
+      mongo:
+        condition: service_healthy
+      genieacs-cwmp:
+        condition: service_started
+    networks:
+      - tr069-network
+
+  # Interface nativa do GenieACS, só para diagnóstico.
+  # Ligar com: docker compose --profile debug up -d genieacs-ui
+  # Acesso apenas pelo próprio servidor (ou túnel SSH): http://127.0.0.1:3100
+  genieacs-ui:
+    image: tr069-genieacs
+    container_name: tr069-genieacs-ui
+    profiles: ["debug"]
+    restart: unless-stopped
+    environment:
+      <<: *genieacs-env
+      GENIEACS_UI_INTERFACE: 0.0.0.0
+      GENIEACS_UI_PORT: "3000"
+      GENIEACS_UI_JWT_SECRET: ${GENIEACS_UI_JWT_SECRET:-troque-este-segredo}
+    command: ["genieacs-ui"]
+    ports:
+      - "127.0.0.1:3100:3000"
+    depends_on:
+      mongo:
+        condition: service_healthy
+    networks:
+      - tr069-network
+
   backend:
     build:
       context: ./backend
@@ -51,13 +167,21 @@ services:
       TZ: America/Sao_Paulo
       DATABASE_URL: postgresql://acs:acs_secret@postgres:5432/tr069_acs?schema=public
       REDIS_URL: redis://redis:6379
+      ACS_ENGINE: genieacs
+      GENIEACS_NBI_URL: http://genieacs-nbi:7557
+      GENIEACS_MONGODB_URL: mongodb://mongo:27017/genieacs
+      # Segredos JWT gerados pelo sistema quando não definidos no .env
+      DATA_DIR: /app/data
+    volumes:
+      - backend_data:/app/data
     ports:
       - "3000:3000"
-      - "7547:7547"
     depends_on:
       postgres:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      genieacs-nbi:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:3000/api/docs || exit 1"]
@@ -97,6 +221,7 @@ services:
     depends_on:
       - frontend
       - backend
+      - genieacs-cwmp
     networks:
       - tr069-network
 
@@ -107,3 +232,5 @@ networks:
 volumes:
   postgres_data:
   redis_data:
+  mongo_data:
+  backend_data:

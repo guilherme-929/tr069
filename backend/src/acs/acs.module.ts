@@ -7,11 +7,14 @@ import { WebsocketGateway } from '../websocket/websocket.gateway';
 import { ScriptsModule } from '../scripts/scripts.module';
 import { SystemConfigModule } from '../system-config/system-config.module';
 import { DevicesModule } from '../devices/devices.module';
+import { GenieacsNbiClient } from './genieacs/nbi.client';
+import { GenieacsBridgeService } from './genieacs/genieacs-bridge.service';
+import { GenieacsConfigService } from './genieacs/genieacs-config.service';
 
 @Module({
   imports: [forwardRef(() => ScriptsModule), SystemConfigModule, forwardRef(() => DevicesModule)],
   controllers: [AcsController],
-  providers: [AcsService, CwmpService, PrismaService, WebsocketGateway],
-  exports: [AcsService, CwmpService],
+  providers: [AcsService, CwmpService, PrismaService, WebsocketGateway, GenieacsNbiClient, GenieacsBridgeService, GenieacsConfigService],
+  exports: [AcsService, CwmpService, GenieacsNbiClient, GenieacsBridgeService, GenieacsConfigService],
 })
 export class AcsModule {}

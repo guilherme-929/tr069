@@ -1,318 +1,246 @@
-import { useState, useEffect } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { Router, Wifi, WifiOff, ListTodo, AlertTriangle, Activity, Layers, Radio, ArrowRight, CheckCircle2 } from 'lucide-react';
+import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import api from '../lib/api';
-import { Wifi, WifiOff, Cpu, HardDrive, Activity, AlertTriangle } from 'lucide-react';
-import {
-  AreaChart, Area, BarChart, Bar,
-  XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell,
-} from 'recharts';
+import { Card, DeviceStatus, EmptyState, PageHeader, Pill, StatCard, Spinner } from '../components/ui';
+import { dateTime, number, relativeTime } from '../lib/format';
 
-const COLORS = ['#22c55e', '#ef4444', '#f59e0b', '#4e9fff', '#8b5cf6', '#ec4899', '#06b6d4', '#f97316', '#14b8a6', '#84cc16'];
+interface Stats {
+  online: number; offline: number; totalDevices: number; totalModels: number; totalFirmwares: number;
+  pendingTasks: number; failedTasks24h: number; completedTasks24h: number;
+  openAlerts: Record<string, number>; lastInformAt: string | null;
+  fleet: { model: string; firmware: string; count: number }[];
+}
+
+interface LiveEvent { id: string; at: string; tone: 'success' | 'danger' | 'info' | 'neutral'; text: string }
+
+const SEVERITY_LABEL: Record<string, { label: string; tone: 'danger' | 'warning' | 'info' }> = {
+  CRITICAL: { label: 'Crítico', tone: 'danger' }, WARNING: { label: 'Atenção', tone: 'warning' }, INFO: { label: 'Informativo', tone: 'info' },
+};
+
+/** Traduz um evento do WebSocket/log para uma linha legível. */
+function describe(ev: any): LiveEvent | null {
+  const id = `${ev.timestamp || ev.createdAt || Date.now()}-${Math.random()}`;
+  const at = ev.timestamp || ev.createdAt || new Date().toISOString();
+  const d = ev.data || {};
+  switch (ev.event) {
+    case 'device:inform': return { id, at, tone: 'success', text: `${d.serial} conectou (${d.event || 'Inform'})` };
+    case 'device:updated': return { id, at, tone: 'info', text: `${d.serial}: parâmetros atualizados` };
+    case 'task:completed': return { id, at, tone: 'success', text: `Comando ${d.type} concluído` };
+    case 'task:failed': return { id, at, tone: 'danger', text: `Comando ${d.type} falhou: ${d.error || ''}` };
+    case 'device:command': return { id, at, tone: 'neutral', text: `Comando ${d.command} enfileirado` };
+    case 'log:new': return d.detail ? { id, at, tone: 'neutral', text: d.detail } : null;
+    default:
+      if (ev.action && ev.detail) return { id: ev.id || id, at, tone: /FAIL|ERROR/.test(ev.action) ? 'danger' : 'neutral', text: ev.detail };
+      return null;
+  }
+}
 
 export default function Dashboard() {
-  const [stats, setStats] = useState({
-    online: 0, offline: 0, totalDevices: 0,
-    totalModels: 0, totalFirmwares: 0, provisionedToday: 0,
-    alerts: [],
-  });
-  const [recentDevices, setRecentDevices] = useState<any[]>([]);
-  const [models, setModels] = useState<any[]>([]);
-  const [liveLogs, setLiveLogs] = useState<any[]>([]);
-  const [wsConnected, setWsConnected] = useState(false);
-  const [availability, setAvailability] = useState<any[]>([]);
-  const [provisioningHourly, setProvisioningHourly] = useState<any[]>([]);
+  const navigate = useNavigate();
+  const [stats, setStats] = useState<Stats | null>(null);
+  const [recent, setRecent] = useState<any[]>([]);
+  const [alerts, setAlerts] = useState<any[]>([]);
+  const [hourly, setHourly] = useState<any[]>([]);
+  const [events, setEvents] = useState<LiveEvent[]>([]);
+  const [live, setLive] = useState(false);
+
+  const load = () => {
+    api.get('/acs/stats').then(({ data }) => setStats(data)).catch(() => undefined);
+    api.get('/devices', { params: { limit: 6 } }).then(({ data }) => setRecent(data.data || [])).catch(() => undefined);
+    api.get('/alerts', { params: { resolved: 'false', limit: 5 } }).then(({ data }) => setAlerts(data.data || [])).catch(() => undefined);
+    api.get('/acs/provisioning-per-hour').then(({ data }) => setHourly(data || [])).catch(() => undefined);
+  };
 
   useEffect(() => {
-    api.get('/acs/stats').then(({ data }) => setStats(data)).catch(() => {});
-    api.get('/devices', { params: { limit: 5 } }).then(({ data }) => setRecentDevices(data.data || [])).catch(() => {});
-    api.get('/models').then(({ data }) => {
-      const items = data.data || data || [];
-      setModels(items);
-    }).catch(() => {});
-    api.get('/logs', { params: { limit: 20 } }).then(({ data }) => {
-      if (data.data) setLiveLogs(data.data);
-    }).catch(() => {});
-    api.get('/acs/network-availability').then(({ data }) => setAvailability(data)).catch(() => {});
-    api.get('/acs/provisioning-per-hour').then(({ data }) => setProvisioningHourly(data)).catch(() => {});
+    load();
+    api.get('/logs', { params: { limit: 15 } })
+      .then(({ data }) => setEvents((data.data || []).map(describe).filter(Boolean) as LiveEvent[]))
+      .catch(() => undefined);
+    const t = setInterval(load, 30_000);
+    return () => clearInterval(t);
   }, []);
 
+  // Eventos ao vivo (WebSocket)
   useEffect(() => {
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${window.location.host}/ws`;
+    const url = `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws`;
     let ws: WebSocket | null = null;
-    let reconnectTimer: any = null;
-
-    function connect() {
-      try {
-        ws = new WebSocket(wsUrl);
-        ws.onopen = () => setWsConnected(true);
-        ws.onmessage = (event) => {
-          try {
-            const msg = JSON.parse(event.data);
-            if (msg.type === 'connection') return;
-
-            if (msg.event === 'log:new' && msg.data) {
-              setLiveLogs((prev) => [msg.data, ...prev].slice(0, 100));
-              return;
-            }
-
-            setLiveLogs((prev) => {
-              const next = [{ id: Date.now(), action: msg.event || 'EVENT', detail: JSON.stringify(msg.data), createdAt: msg.timestamp || new Date().toISOString(), ...msg }, ...prev];
-              return next.slice(0, 100);
-            });
-          } catch {}
-        };
-        ws.onclose = () => {
-          setWsConnected(false);
-          reconnectTimer = setTimeout(connect, 3000);
-        };
-        ws.onerror = () => ws?.close();
-      } catch {
-        reconnectTimer = setTimeout(connect, 3000);
-      }
-    }
-
-    connect();
-    return () => {
-      if (ws) ws.close();
-      if (reconnectTimer) clearTimeout(reconnectTimer);
+    let retry: ReturnType<typeof setTimeout> | null = null;
+    let closed = false;
+    const connect = () => {
+      ws = new WebSocket(url);
+      ws.onopen = () => setLive(true);
+      ws.onmessage = (msg) => {
+        try {
+          const ev = describe(JSON.parse(msg.data));
+          if (ev) setEvents((prev) => [ev, ...prev].slice(0, 50));
+        } catch { /* mensagem não-JSON */ }
+      };
+      ws.onclose = () => {
+        setLive(false);
+        if (!closed) retry = setTimeout(connect, 5000);
+      };
+      ws.onerror = () => ws?.close();
     };
+    connect();
+    return () => { closed = true; ws?.close(); if (retry) clearTimeout(retry); };
   }, []);
 
-  const cards = [
-    { label: 'Online Devices', value: stats.online.toLocaleString(), icon: Wifi, color: 'text-success', bg: 'bg-success/10', change: '+2%' },
-    { label: 'Offline Devices', value: stats.offline.toLocaleString(), icon: WifiOff, color: 'text-danger', bg: 'bg-danger/10', change: '-0.4%' },
-    { label: 'Registered Models', value: stats.totalModels, icon: Cpu, color: 'text-primary', bg: 'bg-primary/10' },
-    { label: 'Firmware Available', value: stats.totalFirmwares, icon: HardDrive, color: 'text-warning', bg: 'bg-warning/10', tag: 'NEW UPDATES' },
-  ];
+  const onlinePct = stats && stats.totalDevices ? Math.round((stats.online / stats.totalDevices) * 100) : 0;
+  const alertTotal = useMemo(() => Object.values(stats?.openAlerts || {}).reduce((a, b) => a + b, 0), [stats]);
+
+  if (!stats) return <Spinner />;
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-black text-slate-900 dark:text-white">Dashboard</h1>
-        <p className="text-sm text-slate-500 mt-1">Network infrastructure overview</p>
+      <PageHeader
+        title="Painel"
+        subtitle={stats.lastInformAt ? `Último contato de equipamento ${relativeTime(stats.lastInformAt)}` : 'Nenhum equipamento conectou ainda'}
+      />
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <StatCard label="Equipamentos" value={number(stats.totalDevices)} hint={`${number(stats.totalModels)} modelo(s) cadastrado(s)`} icon={Router} tone="info" to="/devices" />
+        <StatCard label="Online" value={number(stats.online)} hint={`${onlinePct}% da frota`} icon={Wifi} tone="success" to="/devices?status=ONLINE" />
+        <StatCard label="Offline" value={number(stats.offline)} hint="Sem contato recente" icon={WifiOff} tone={stats.offline ? 'warning' : 'neutral'} to="/devices?status=OFFLINE" />
+        <StatCard label="Comandos na fila" value={number(stats.pendingTasks)}
+          hint={stats.failedTasks24h ? `${number(stats.failedTasks24h)} falha(s) nas últimas 24h` : `${number(stats.completedTasks24h)} concluído(s) em 24h`}
+          icon={ListTodo} tone={stats.failedTasks24h ? 'danger' : 'info'} />
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-        {cards.map((card) => (
-          <div key={card.label} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 rounded-xl shadow-sm relative overflow-hidden group">
-            <div className="absolute top-3 right-3">
-              <card.icon size={24} className={`${card.color} opacity-40 group-hover:opacity-100 transition-opacity`} />
-            </div>
-            <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">{card.label}</p>
-            <div className="flex items-baseline gap-2 mt-2">
-              <h2 className="text-3xl font-black text-slate-900 dark:text-white">{card.value}</h2>
-              {card.change && (
-                <span className={`text-[10px] font-bold ${card.change.startsWith('+') ? 'text-success' : 'text-danger'} bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded`}>
-                  {card.change}
-                </span>
-              )}
-              {card.tag && (
-                <span className="text-[10px] font-bold text-primary bg-primary/10 px-1.5 py-0.5 rounded">{card.tag}</span>
-              )}
-            </div>
-          </div>
-        ))}
-      </div>
+      {/* Saúde da frota */}
+      <Card>
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+          <p className="text-sm font-bold text-slate-900 dark:text-white">Disponibilidade da frota</p>
+          <p className="text-xs text-slate-500">{number(stats.online)} de {number(stats.totalDevices)} equipamentos online</p>
+        </div>
+        <div className="h-3 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden flex" role="img" aria-label={`${onlinePct}% online`}>
+          <div className="bg-success transition-all" style={{ width: `${onlinePct}%` }} />
+          <div className="bg-slate-300 dark:bg-slate-600 transition-all" style={{ width: `${stats.totalDevices ? 100 - onlinePct : 0}%` }} />
+        </div>
+        <div className="flex gap-4 mt-2 text-xs text-slate-500">
+          <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-success" /> Online</span>
+          <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-slate-300 dark:bg-slate-600" /> Offline</span>
+        </div>
+      </Card>
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-sm">
-          <div className="flex justify-between items-center mb-6">
-            <div>
-              <h3 className="text-lg font-bold text-slate-900 dark:text-white">Network Availability</h3>
-              <p className="text-xs text-slate-500">Last 24 hours</p>
-            </div>
-          </div>
-          <div className="h-[300px]">
-            {availability.length > 0 ? (
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={availability}>
-                <defs>
-                  <linearGradient id="availGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#22c55e" stopOpacity={0.3}/>
-                    <stop offset="95%" stopColor="#22c55e" stopOpacity={0}/>
-                  </linearGradient>
-                </defs>
-                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                <XAxis dataKey="hour" tick={{ fontSize: 10 }} tickFormatter={(v) => v.slice(11, 16)} />
-                <YAxis domain={[0, 100]} tick={{ fontSize: 10 }} tickFormatter={(v) => `${v}%`} />
-                <Tooltip formatter={(v: number) => `${v}%`} labelFormatter={(l) => l.slice(11, 16)} />
-                <Area type="monotone" dataKey="availability" stroke="#22c55e" fill="url(#availGrad)" strokeWidth={2} />
-              </AreaChart>
-            </ResponsiveContainer>
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
+        <Card className="xl:col-span-2" title="Atividade nas últimas 24h" subtitle="Eventos recebidos dos equipamentos por hora" icon={Activity}>
+          <div className="h-[240px]">
+            {hourly.some((h) => h.count > 0) ? (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={hourly}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="currentColor" className="text-slate-200 dark:text-slate-800" vertical={false} />
+                  <XAxis dataKey="hour" tick={{ fontSize: 11, fill: '#94a3b8' }} tickFormatter={(v) => new Date(v).toLocaleTimeString('pt-BR', { hour: '2-digit' }) + 'h'} />
+                  <YAxis tick={{ fontSize: 11, fill: '#94a3b8' }} allowDecimals={false} width={32} />
+                  <Tooltip labelFormatter={(l) => dateTime(l)} formatter={(v: number) => [v, 'Eventos']} />
+                  <Bar dataKey="count" fill="hsl(var(--primary))" radius={[4, 4, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
             ) : (
-              <div className="h-full flex items-center justify-center">
-                <p className="text-sm text-slate-400">No availability data yet</p>
-              </div>
+              <EmptyState icon={Activity} title="Sem atividade nas últimas 24h" />
             )}
           </div>
-        </div>
+        </Card>
 
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-sm flex flex-col">
-          <div className="flex justify-between items-center mb-6">
-            <h3 className="text-lg font-bold text-slate-900 dark:text-white">Active Alerts</h3>
-            <span className="bg-danger/10 text-danger text-[10px] font-bold px-2 py-0.5 rounded-full">
-              {stats.alerts?.length || 0} CRITICAL
-            </span>
-          </div>
-          <div className="space-y-4 flex-1">
-            {(stats.alerts?.length ? stats.alerts : []).map((alert: any, i: number) => (
-              <div key={i} className="flex gap-4 p-3 rounded-lg bg-danger/10 border-l-4 border-danger">
-                <AlertTriangle size={18} className="text-danger" />
-                <div>
-                  <p className="text-sm font-semibold text-slate-900 dark:text-white">{alert.title || alert.message || 'Alert'}</p>
-                  <p className="text-xs text-slate-500">{alert.description || (typeof alert.detail === 'string' ? alert.detail : '')}</p>
-                  <p className="text-[10px] font-medium text-slate-400 mt-1 uppercase">
-                    {alert.createdAt ? new Date(alert.createdAt).toLocaleString() : ''}
-                  </p>
-                </div>
-              </div>
-            ))}
-            {(!stats.alerts || stats.alerts.length === 0) && (
-              <div className="flex items-center justify-center h-full py-8">
-                <p className="text-sm text-slate-400">No active alerts</p>
-              </div>
-            )}
-          </div>
-          <button className="mt-4 w-full py-2 bg-slate-50 dark:bg-slate-800 text-xs font-bold text-slate-500 hover:text-slate-900 transition-colors uppercase rounded-lg">
-            View All Alerts
-          </button>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-sm">
-          <h3 className="text-lg font-bold text-slate-900 dark:text-white mb-4">Provisioning per Hour</h3>
-          <div className="h-[250px]">
-            {provisioningHourly.length > 0 ? (
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={provisioningHourly}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                <XAxis dataKey="hour" tick={{ fontSize: 10 }} tickFormatter={(v) => v.slice(11, 16)} />
-                <YAxis tick={{ fontSize: 10 }} />
-                <Tooltip labelFormatter={(l) => l.slice(11, 16)} />
-                <Bar dataKey="count" fill="#4e9fff" radius={[4, 4, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-            ) : (
-              <div className="h-full flex items-center justify-center">
-                <p className="text-sm text-slate-400">No provisioning data yet</p>
-              </div>
-            )}
-          </div>
-        </div>
-
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-sm">
-          <h3 className="text-lg font-bold text-slate-900 dark:text-white mb-4">Models Distribution</h3>
-          <div className="h-[250px]">
-            {models.length > 0 ? (
-            <ResponsiveContainer width="100%" height="100%">
-              <PieChart>
-                <Pie
-                  data={models.map((m: any) => ({ name: m.name, value: m._count?.devices || 1 }))}
-                  cx="50%"
-                  cy="50%"
-                  innerRadius={60}
-                  outerRadius={90}
-                  paddingAngle={5}
-                  dataKey="value"
-                  label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`}
-                >
-                  {models.map((_: any, i: number) => (
-                    <Cell key={i} fill={COLORS[i % COLORS.length]} />
-                  ))}
-                </Pie>
-                <Tooltip />
-              </PieChart>
-            </ResponsiveContainer>
-            ) : (
-              <div className="h-full flex items-center justify-center">
-                <p className="text-sm text-slate-400">No models data</p>
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
-
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-sm overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex justify-between items-center">
-          <h3 className="text-lg font-bold text-slate-900 dark:text-white">Recent Devices</h3>
-          <button className="px-4 py-1.5 bg-primary text-white rounded-lg text-xs font-bold hover:opacity-90 transition-opacity">
-            + Add Device
-          </button>
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left">
-            <thead>
-              <tr className="bg-slate-50 dark:bg-slate-800/50">
-                {['Status', 'Model', 'Serial', 'IP', 'Last Inform', 'Firmware'].map((h) => (
-                  <th key={h} className="px-6 py-3 text-[11px] font-bold text-slate-500 uppercase tracking-wider">{h}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {(recentDevices.length ? recentDevices : []).map((row: any, i: number) => (
-                <tr key={row.id || i} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors">
-                  <td className="px-6 py-4">
-                    <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-bold uppercase ${
-                      row.status === 'ONLINE' ? 'bg-success/10 text-success' : 'bg-danger/10 text-danger'
-                    }`}>
-                      <span className={`w-1.5 h-1.5 rounded-full ${row.status === 'ONLINE' ? 'bg-success' : 'bg-danger'}`}></span>
-                      {row.status}
-                    </span>
-                  </td>
-                  <td className="px-6 py-4 text-sm font-semibold text-slate-900 dark:text-white">{row.modelName || row.model?.name || '-'}</td>
-                  <td className="px-6 py-4 text-sm font-mono text-slate-500">{row.serial}</td>
-                  <td className="px-6 py-4 text-sm text-slate-500">{row.ipAddress || row.wanIp || '-'}</td>
-                  <td className="px-6 py-4 text-sm text-slate-400">
-                    {row.lastInform ? new Date(row.lastInform).toLocaleString() : '-'}
-                  </td>
-                  <td className="px-6 py-4 text-sm font-mono text-slate-500">{row.firmwareVersion || '-'}</td>
-                </tr>
-              ))}
-              {recentDevices.length === 0 && (
-                <tr><td colSpan={6} className="px-6 py-12 text-center text-sm text-slate-400">No devices registered</td></tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      <div className="bg-slate-950 text-white rounded-xl shadow-2xl overflow-hidden">
-        <div className="px-4 py-2 bg-slate-900 border-b border-slate-800 flex justify-between items-center">
-          <div className="flex items-center gap-2">
-            <div className="flex gap-1.5">
-              <div className="w-3 h-3 rounded-full bg-red-500/50"></div>
-              <div className="w-3 h-3 rounded-full bg-amber-500/50"></div>
-              <div className="w-3 h-3 rounded-full bg-green-500/50"></div>
-            </div>
-            <span className="font-mono text-[11px] text-slate-400 ml-4">SYSTEM LOGS - LIVE STREAM</span>
-          </div>
-          <span className={`flex items-center gap-2 text-[10px] uppercase font-bold ${wsConnected ? 'text-green-500' : 'text-red-500'}`}>
-            <span className={`w-1.5 h-1.5 rounded-full ${wsConnected ? 'bg-green-500 animate-pulse' : 'bg-red-500'}`}></span> {wsConnected ? 'Connected' : 'Disconnected'}
-          </span>
-        </div>
-        <div className="p-4 font-mono text-[13px] leading-6 max-h-[160px] overflow-y-auto space-y-1">
-          {liveLogs.length === 0 && (
-            <p className="text-slate-500 italic">Waiting for events...</p>
+        <Card title="Alertas abertos" subtitle={alertTotal ? `${alertTotal} no total` : 'Nenhum alerta aberto'} icon={AlertTriangle}
+          actions={<Link to="/alerts" className="text-xs font-bold text-primary hover:underline">Ver todos</Link>}>
+          {alerts.length === 0 ? (
+            <EmptyState icon={CheckCircle2} title="Tudo em ordem" description="Nenhum alerta aguardando atenção." />
+          ) : (
+            <ul className="space-y-2">
+              {alerts.map((a) => {
+                const sev = SEVERITY_LABEL[a.severity] || SEVERITY_LABEL.INFO;
+                return (
+                  <li key={a.id} className="p-3 rounded-lg border border-slate-100 dark:border-slate-800">
+                    <div className="flex items-center justify-between gap-2">
+                      <Pill tone={sev.tone}>{sev.label}</Pill>
+                      <span className="text-[11px] text-slate-400">{relativeTime(a.createdAt)}</span>
+                    </div>
+                    <p className="text-sm font-semibold text-slate-900 dark:text-white mt-1.5">{a.title}</p>
+                    {a.device?.serial && <p className="text-xs text-slate-500 font-mono">{a.device.serial}</p>}
+                  </li>
+                );
+              })}
+            </ul>
           )}
-          {liveLogs.map((log: any) => {
-            const action = log.action || log.event || 'INFO';
-            const time = log.createdAt ? new Date(log.createdAt).toLocaleString() : '';
-            const detail = typeof log.detail === 'string' ? log.detail : (typeof log.message === 'string' ? log.message : JSON.stringify(log.data || ''));
-            return (
-              <p key={log.id || Math.random()}>
-                <span className="text-slate-500">{time}</span>{' '}
-                <span className={
-                  action === 'ERROR' ? 'text-red-400' :
-                  action === 'INFORM' || action === 'BOOT' || action === 'AUTH' ? 'text-green-400' :
-                  action === 'WARN' ? 'text-amber-400' : 'text-blue-400'
-                }>{action}</span>{' '}
-                {detail}
-              </p>
-            );
-          })}
-        </div>
+        </Card>
       </div>
+
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+        <Card title="Últimos contatos" icon={Router} padded={false}
+          actions={<Link to="/devices" className="text-xs font-bold text-primary hover:underline flex items-center gap-1">Todos <ArrowRight size={12} /></Link>}>
+          {recent.length === 0 ? (
+            <EmptyState icon={Router} title="Nenhum equipamento conectado"
+              description="Configure a URL e a credencial do ACS no roteador (Configurações → Credenciais TR-069)." />
+          ) : (
+            <div className="overflow-x-auto mt-3">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="text-left text-[11px] font-bold text-slate-500 uppercase tracking-wider border-b border-slate-100 dark:border-slate-800">
+                    <th className="px-5 py-2">Equipamento</th><th className="px-5 py-2">Situação</th><th className="px-5 py-2">Último contato</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {recent.map((d) => (
+                    <tr key={d.id} onClick={() => navigate(`/devices/${d.id}`)} className="cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                      <td className="px-5 py-3">
+                        <p className="font-mono font-semibold text-slate-900 dark:text-white">{d.serial}</p>
+                        <p className="text-xs text-slate-500">{[d.manufacturer, d.modelName].filter(Boolean).join(' ')}</p>
+                      </td>
+                      <td className="px-5 py-3"><DeviceStatus status={d.status} /></td>
+                      <td className="px-5 py-3 text-slate-500 whitespace-nowrap" title={dateTime(d.lastContact)}>{relativeTime(d.lastContact)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+
+        <Card title="Frota por modelo e firmware" icon={Layers} padded={false}>
+          {stats.fleet.length === 0 ? (
+            <EmptyState icon={Layers} title="Sem equipamentos" />
+          ) : (
+            <ul className="divide-y divide-slate-100 dark:divide-slate-800 mt-3">
+              {stats.fleet.map((f) => {
+                const pct = stats.totalDevices ? Math.round((f.count / stats.totalDevices) * 100) : 0;
+                return (
+                  <li key={`${f.model}-${f.firmware}`} className="px-5 py-3">
+                    <div className="flex items-center justify-between gap-3 text-sm">
+                      <span className="font-semibold text-slate-900 dark:text-white truncate">{f.model}</span>
+                      <span className="text-slate-500 tabular-nums">{number(f.count)}</span>
+                    </div>
+                    <div className="flex items-center gap-3 mt-1.5">
+                      <code className="text-xs text-slate-500 font-mono w-40 truncate">{f.firmware}</code>
+                      <div className="flex-1 h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                        <div className="h-full bg-primary" style={{ width: `${pct}%` }} />
+                      </div>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </Card>
+      </div>
+
+      <Card title="Eventos" subtitle="Atualização em tempo real" icon={Radio}
+        actions={<Pill tone={live ? 'success' : 'neutral'}>{live ? 'Ao vivo' : 'Reconectando...'}</Pill>}>
+        {events.length === 0 ? (
+          <EmptyState icon={Radio} title="Aguardando eventos" />
+        ) : (
+          <ul className="max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 -my-2">
+            {events.map((e) => (
+              <li key={e.id} className="flex items-start gap-3 py-2 text-sm">
+                <span className={`mt-1.5 w-2 h-2 shrink-0 rounded-full ${e.tone === 'success' ? 'bg-success' : e.tone === 'danger' ? 'bg-danger' : e.tone === 'info' ? 'bg-primary' : 'bg-slate-300'}`} />
+                <span className="flex-1 text-slate-700 dark:text-slate-300 break-words">{e.text}</span>
+                <span className="text-xs text-slate-400 whitespace-nowrap" title={dateTime(e.at)}>{relativeTime(e.at)}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
     </div>
   );
 }

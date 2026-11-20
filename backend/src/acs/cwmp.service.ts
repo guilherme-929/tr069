@@ -246,6 +246,37 @@ export class CwmpService {
     }
   }
 
+  /**
+   * Ponto de entrada usado pela ponte com o GenieACS: monta um Inform
+   * equivalente ao que a CPE enviou e executa a mesma lógica de sempre
+   * (cadastro do device, eventos, auto-provisionamento, presets, scripts).
+   * As tarefas criadas aqui são entregues à CPE pelo GenieACS.
+   */
+  async ingestInform(input: {
+    serial: string;
+    manufacturer: string;
+    oui: string;
+    productClass: string;
+    eventCodes: string[];
+    parameters: Record<string, string>;
+  }): Promise<void> {
+    const inform = {
+      Inform: {
+        DeviceId: {
+          SerialNumber: input.serial,
+          Manufacturer: input.manufacturer,
+          OUI: input.oui,
+          ProductClass: input.productClass,
+        },
+        Event: { EventStruct: input.eventCodes.map((EventCode) => ({ EventCode })) },
+        ParameterList: {
+          ParameterValueStruct: Object.entries(input.parameters).map(([Name, Value]) => ({ Name, Value })),
+        },
+      },
+    };
+    await this.handleInform(inform, input.serial);
+  }
+
   private async handleInform(data: any, serialFromAuth?: string, clientIp?: string): Promise<string> {
     const inform = data?.['cwmp:Inform'] || data?.Inform;
     if (!inform) return this.buildFaultResponse('Client', 'Invalid Inform message');
@@ -368,6 +399,22 @@ export class CwmpService {
         if (model) device.modelId = model.id;
       }
 
+      const prevParams = (device.parameters as Record<string, any>) || {};
+      const patch: Record<string, string> = {
+        ...paramMap,
+        'Device.ManagementServer.ConnectionRequestURL': connectionRequestUrl
+          || prevParams['Device.ManagementServer.ConnectionRequestURL']
+          || '',
+        'InternetGatewayDevice.ManagementServer.ConnectionRequestURL': connectionRequestUrl
+          || prevParams['InternetGatewayDevice.ManagementServer.ConnectionRequestURL']
+          || '',
+      };
+      // A árvore de parâmetros (milhares de valores) só é regravada quando algum
+      // valor relevante mudou. UpTime muda a cada Inform e vai na coluna "uptime".
+      const paramsChanged = Object.entries(patch).some(
+        ([k, v]) => !/\.UpTime$/.test(k) && String(prevParams[k] ?? '') !== String(v ?? ''),
+      );
+
       device = await this.prisma.device.update({
         where: { id: device.id },
         data: {
@@ -382,16 +429,7 @@ export class CwmpService {
           modelId: device.modelId,
           lastInform: new Date(),
           lastContact: new Date(),
-          parameters: {
-            ...(device.parameters as any),
-            ...paramMap,
-            'Device.ManagementServer.ConnectionRequestURL': connectionRequestUrl
-              || (device.parameters as any)?.['Device.ManagementServer.ConnectionRequestURL']
-              || '',
-            'InternetGatewayDevice.ManagementServer.ConnectionRequestURL': connectionRequestUrl
-              || (device.parameters as any)?.['InternetGatewayDevice.ManagementServer.ConnectionRequestURL']
-              || '',
-          },
+          ...(paramsChanged && { parameters: { ...prevParams, ...patch } }),
           ...(connectionRequestUrl && { connectionRequestUrl }),
         },
       });
@@ -692,15 +730,21 @@ export class CwmpService {
       const channel = eventCodeStr.includes('BOOTSTRAP') ? 'bootstrap'
         : eventCodeStr.includes('BOOT') ? 'default'
         : 'inform';
-      await this.scriptsService.executePresets(device.tenantId, device.id, channel, device);
+      // Lote: o valor final de cada parâmetro é decidido depois de todos os scripts
+      this.scriptsService.beginBatch(device.id, device.tenantId);
+      try {
+        await this.scriptsService.executePresets(device.tenantId, device.id, channel, device);
 
-      // Also execute standalone provisions (those without presets)
-      const provisions = await this.scriptsService.getScriptsForChannel(device.tenantId, channel);
-      for (const prov of provisions) {
-        if (this.scriptsService.evaluatePrecondition(prov.precondition, device)) {
-          this.logger.log(`Executing provision "${prov.name}" for device ${serial} (channel: ${channel})`);
-          await this.scriptsService.executeScript(prov.id, device.id, device.tenantId);
+        // Also execute standalone provisions (those without presets)
+        const provisions = await this.scriptsService.getScriptsForChannel(device.tenantId, channel);
+        for (const prov of provisions) {
+          if (this.scriptsService.evaluatePrecondition(prov.precondition, device)) {
+            this.logger.debug(`Executing provision "${prov.name}" for device ${serial} (channel: ${channel})`);
+            await this.scriptsService.executeScript(prov.id, device.id, device.tenantId);
+          }
         }
+      } finally {
+        await this.scriptsService.flushBatch(device.id);
       }
     } catch (err: any) {
       this.logger.error(`Error executing presets for device ${serial}: ${err.message}`);

@@ -8,7 +8,28 @@ import { PrismaService } from './common/prisma.service';
 import helmet from 'helmet';
 
 async function bootstrap() {
-  const fastifyAdapter = new FastifyAdapter({ bodyLimit: 10 * 1024 * 1024 });
+  const fastifyAdapter = new FastifyAdapter({
+    bodyLimit: 10 * 1024 * 1024,
+    // IP real do cliente atrás do nginx (limite de tentativas de login, logs)
+    trustProxy: true,
+  });
+
+  // JSON com corpo vazio (ex.: POST de ação sem parâmetros) vira {} em vez de 400.
+  fastifyAdapter.getInstance().removeContentTypeParser('application/json');
+  fastifyAdapter.getInstance().addContentTypeParser(
+    'application/json',
+    { parseAs: 'string' },
+    function (req, body, done) {
+      const text = typeof body === 'string' ? body : body.toString();
+      if (text.trim() === '') return done(null, {});
+      try {
+        done(null, JSON.parse(text));
+      } catch (err: any) {
+        err.statusCode = 400;
+        done(err, undefined);
+      }
+    },
+  );
 
   fastifyAdapter.getInstance().addContentTypeParser(
     ['text/xml', 'application/xml', 'application/soap+xml'],
@@ -21,6 +42,8 @@ async function bootstrap() {
   const app = await NestFactory.create<NestFastifyApplication>(
     AppModule,
     fastifyAdapter,
+    // O parser de JSON é registrado acima (aceita corpo vazio); o do Nest conflitaria.
+    { bodyParser: false },
   );
 
   app.enableCors({

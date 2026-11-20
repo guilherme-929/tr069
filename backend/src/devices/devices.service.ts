@@ -1,6 +1,7 @@
 import { Injectable, Logger, NotFoundException, Inject, forwardRef } from '@nestjs/common';
 import { PrismaService } from '../common/prisma.service';
 import { CwmpService } from '../acs/cwmp.service';
+import { GenieacsBridgeService } from '../acs/genieacs/genieacs-bridge.service';
 import { ConfigService } from '../system-config/config.service';
 
 export interface VpDefinition {
@@ -18,6 +19,7 @@ export class DevicesService {
   constructor(
     private prisma: PrismaService,
     @Inject(forwardRef(() => CwmpService)) private cwmpService: CwmpService,
+    @Inject(forwardRef(() => GenieacsBridgeService)) private bridge: GenieacsBridgeService,
     private configService: ConfigService,
   ) {}
 
@@ -30,12 +32,14 @@ export class DevicesService {
       search?: string;
       modelId?: string;
       clientId?: string;
+      firmware?: string;
     },
   ) {
     const page = parseInt(query.page as any, 10) || 1;
-    const limit = parseInt(query.limit as any, 10) || 20;
+    const limit = Math.min(parseInt(query.limit as any, 10) || 20, 200);
     const skip = (page - 1) * limit;
     const where: any = { tenantId };
+    if (query.firmware) where.firmwareVersion = query.firmware;
 
     if (query.status) where.status = query.status;
     if (query.modelId) where.modelId = query.modelId;
@@ -53,8 +57,19 @@ export class DevicesService {
         where,
         skip,
         take: limit,
-        orderBy: { lastContact: 'desc' },
-        include: { model: true, client: true, firmware: true, alerts: { where: { resolved: false }, take: 1 } },
+        orderBy: { lastContact: { sort: 'desc', nulls: 'last' } },
+        // Lista: só campos de resumo. A árvore de parâmetros (milhares de
+        // valores por CPE) fica para GET /devices/:id.
+        select: {
+          id: true, serial: true, mac: true, manufacturer: true, modelName: true,
+          firmwareVersion: true, hardwareVersion: true, status: true, ipAddress: true, wanIp: true,
+          uptime: true, lastInform: true, lastContact: true, tags: true, modelId: true, clientId: true,
+          createdAt: true,
+          model: { select: { id: true, name: true, manufacturer: true } },
+          client: { select: { id: true, name: true } },
+          alerts: { where: { resolved: false }, select: { id: true, severity: true, title: true }, take: 1 },
+          _count: { select: { tasks: { where: { status: { in: ['PENDING', 'IN_PROGRESS'] } } } } },
+        },
       }),
       this.prisma.device.count({ where }),
     ]);
@@ -110,6 +125,13 @@ export class DevicesService {
   async remove(id: string) {
     const device = await this.prisma.device.findUnique({ where: { id } });
     if (!device) throw new NotFoundException('Device not found');
+
+    // Remove também do GenieACS; senão o próximo sync recriaria o device.
+    try {
+      await this.bridge.forgetDevice(device.acsDeviceId);
+    } catch (err: any) {
+      this.logger.warn(`Não foi possível remover ${device.serial} do GenieACS: ${err.message}`);
+    }
 
     await this.prisma.session.deleteMany({ where: { deviceId: id } });
     await this.prisma.task.deleteMany({ where: { deviceId: id } });

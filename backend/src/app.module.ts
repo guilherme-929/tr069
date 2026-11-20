@@ -4,6 +4,7 @@ import { ConfigModule } from '@nestjs/config';
 import { PrismaService } from './common/prisma.service';
 import { AuthModule } from './auth/auth.module';
 import { AcsModule } from './acs/acs.module';
+import { UsersModule } from './users/users.module';
 import { DevicesModule } from './devices/devices.module';
 import { ModelsModule } from './models/models.module';
 import { FirmwareModule } from './firmware/firmware.module';
@@ -24,6 +25,7 @@ import { DiscoveryEngineModule } from './discovery-engine/discovery-engine.modul
     ConfigModule.forRoot({ isGlobal: true }),
     ScheduleModule.forRoot(),
     AuthModule,
+    UsersModule,
     AcsModule,
     DevicesModule,
     ModelsModule,

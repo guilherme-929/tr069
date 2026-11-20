@@ -1,10 +1,11 @@
 import { create } from 'zustand';
 
-interface User {
+export interface User {
   id: string;
   email: string;
   name: string;
   role: string;
+  mustChangePassword?: boolean;
 }
 
 interface AuthState {
@@ -14,13 +15,22 @@ interface AuthState {
   isAuthenticated: boolean;
   login: (token: string, refreshToken: string, user: User) => void;
   setTokens: (token: string, refreshToken: string) => void;
+  setUser: (user: User) => void;
   logout: () => void;
+}
+
+function readUser(): User | null {
+  try {
+    return JSON.parse(localStorage.getItem('user') || 'null');
+  } catch {
+    return null;
+  }
 }
 
 export const useAuthStore = create<AuthState>((set) => ({
   token: localStorage.getItem('token'),
   refreshToken: localStorage.getItem('refreshToken'),
-  user: JSON.parse(localStorage.getItem('user') || 'null'),
+  user: readUser(),
   isAuthenticated: !!localStorage.getItem('token'),
   login: (token, refreshToken, user) => {
     localStorage.setItem('token', token);
@@ -33,11 +43,15 @@ export const useAuthStore = create<AuthState>((set) => ({
     localStorage.setItem('refreshToken', refreshToken);
     set({ token, refreshToken });
   },
+  setUser: (user) => {
+    localStorage.setItem('user', JSON.stringify(user));
+    set({ user });
+  },
   logout: () => {
     localStorage.removeItem('token');
     localStorage.removeItem('refreshToken');
     localStorage.removeItem('user');
     set({ token: null, refreshToken: null, user: null, isAuthenticated: false });
-    window.location.href = '/login';
+    if (window.location.pathname !== '/login') window.location.href = '/login';
   },
 }));

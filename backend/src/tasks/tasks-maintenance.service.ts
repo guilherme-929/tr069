@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { PrismaService } from '../common/prisma.service';
+import { isGenieacsEngine } from '../acs/genieacs/genieacs-bridge.service';
 
 @Injectable()
 export class TasksMaintenanceService {
@@ -20,8 +21,10 @@ export class TasksMaintenanceService {
   async resetStuckTasks(): Promise<{ reset: number; failed: number }> {
     const cutoff = new Date(Date.now() - TasksMaintenanceService.STUCK_THRESHOLD_MS);
 
-    // Handle IN_PROGRESS tasks that timed out (CPE never responded)
-    const stuckInProgress = await this.prisma.task.findMany({
+    // Handle IN_PROGRESS tasks that timed out (CPE never responded).
+    // Com o GenieACS, tarefas IN_PROGRESS estão na fila dele e a ponte cuida
+    // de concluir/expirar; recolocá-las em PENDING duplicaria o comando.
+    const stuckInProgress = isGenieacsEngine() ? [] : await this.prisma.task.findMany({
       where: { status: 'IN_PROGRESS', updatedAt: { lt: cutoff } },
     });
 

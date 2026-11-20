@@ -32,13 +32,13 @@ export class FirmwareController {
 
   @Roles(Role.ADMIN, Role.TECHNICIAN)
   @Put(':id')
-  update(@Param('id') id: string, @Body() data: any) {
-    return this.firmwareService.update(id, data);
+  update(@Param('id') id: string, @Body() data: any, @CurrentUser('tenantId') tenantId: string) {
+    return this.firmwareService.update(id, data, tenantId);
   }
 
   @Roles(Role.ADMIN)
   @Delete(':id')
-  remove(@Param('id') id: string) {
-    return this.firmwareService.remove(id);
+  remove(@Param('id') id: string, @CurrentUser('tenantId') tenantId: string) {
+    return this.firmwareService.remove(id, tenantId);
   }
 }

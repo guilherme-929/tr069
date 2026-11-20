@@ -38,14 +38,14 @@ export class ModelsController {
 
   @Roles(Role.ADMIN, Role.TECHNICIAN)
   @Put(':id')
-  update(@Param('id') id: string, @Body() data: any) {
-    return this.modelsService.update(id, data);
+  update(@Param('id') id: string, @Body() data: any, @CurrentUser('tenantId') tenantId: string) {
+    return this.modelsService.update(id, data, tenantId);
   }
 
   @Roles(Role.ADMIN)
   @Delete(':id')
-  remove(@Param('id') id: string) {
-    return this.modelsService.remove(id);
+  remove(@Param('id') id: string, @CurrentUser('tenantId') tenantId: string) {
+    return this.modelsService.remove(id, tenantId);
   }
 
   @Roles(Role.ADMIN, Role.TECHNICIAN)

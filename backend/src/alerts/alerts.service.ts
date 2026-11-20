@@ -14,8 +14,8 @@ export class AlertsService {
   ) {}
 
   async findAll(tenantId: string, query: { page?: number; limit?: number; resolved?: string; severity?: string }) {
-    const page = query.page || 1;
-    const limit = query.limit || 20;
+    const page = Math.max(parseInt(String(query.page ?? 1), 10) || 1, 1);
+    const limit = Math.min(Math.max(parseInt(String(query.limit ?? 20), 10) || 20, 1), 200);
     const skip = (page - 1) * limit;
     const where: any = { tenantId };
     if (query.resolved === 'true') where.resolved = true;

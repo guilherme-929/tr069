@@ -1,239 +1,151 @@
-import { useState, useEffect } from 'react';
-import api from '../lib/api';
-import { Plus, Trash2, Edit3, Save, X, ToggleLeft, ToggleRight, GitBranch } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { Plus, GitBranch, Edit2, Trash2, ArrowRight, AlertTriangle } from 'lucide-react';
+import api, { apiErrorMessage } from '../lib/api';
+import { Button, Card, EmptyState, Field, Modal, PageHeader, Pill, Spinner, inputClass } from '../components/ui';
+import { confirmDialog, toast } from '../stores/uiStore';
+import { useAuthStore } from '../stores/authStore';
+import { CHANNELS, Script } from '../lib/scripts';
 
-interface Preset {
-  id: string;
-  name: string;
-  channel: string;
-  precondition: string | null;
-  script: string | null;
-  type: string;
-  enabled: boolean;
-}
+function PresetForm({ initial, scripts, onClose, onSaved }: { initial?: Script; scripts: Script[]; onClose: () => void; onSaved: () => void }) {
+  const [name, setName] = useState(initial?.name || '');
+  const [channel, setChannel] = useState(initial?.channel || 'inform');
+  const [precondition, setPrecondition] = useState(initial?.precondition || '');
+  const [target, setTarget] = useState(initial?.script || scripts[0]?.name || '');
+  const [enabled, setEnabled] = useState(initial?.enabled ?? true);
+  const [saving, setSaving] = useState(false);
 
-const CHANNEL_COLORS: Record<string, string> = {
-  bootstrap: 'bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-300',
-  default: 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300',
-  inform: 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-300',
-};
-
-export default function Presets() {
-  const [presets, setPresets] = useState<Preset[]>([]);
-  const [provisions, setProvisions] = useState<Preset[]>([]);
-  const [channel, setChannel] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [message, setMessage] = useState('');
-
-  const [showForm, setShowForm] = useState(false);
-  const [editId, setEditId] = useState<string | null>(null);
-  const [formName, setFormName] = useState('');
-  const [formChannel, setFormChannel] = useState('inform');
-  const [formPrecondition, setFormPrecondition] = useState('');
-  const [formProvision, setFormProvision] = useState('');
-  const [formEnabled, setFormEnabled] = useState(true);
-
-  const loadData = async () => {
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
     try {
-      const { data: all } = await api.get('/scripts');
-      setPresets(all.filter((s: Preset) => s.type === 'preset'));
-      setProvisions(all.filter((s: Preset) => s.type === 'provision'));
-    } catch {
-      setMessage('Failed to load');
+      const body = { name: name.trim(), type: 'preset', channel, precondition: precondition.trim() || null, script: target, actions: null, enabled };
+      if (initial) await api.patch(`/scripts/${initial.id}`, body);
+      else await api.post('/scripts', body);
+      toast.success(initial ? 'Preset atualizado' : 'Preset criado');
+      onSaved();
+    } catch (err) {
+      toast.error(apiErrorMessage(err, 'Não foi possível salvar o preset'));
     }
-    setLoading(false);
+    setSaving(false);
   };
-
-  useEffect(() => { loadData(); }, []);
-
-  const resetForm = () => {
-    setShowForm(false); setEditId(null); setFormName(''); setFormChannel('inform');
-    setFormPrecondition(''); setFormProvision(''); setFormEnabled(true); setMessage('');
-  };
-
-  const openEdit = (p: Preset) => {
-    setEditId(p.id); setFormName(p.name); setFormChannel(p.channel);
-    setFormPrecondition(p.precondition || ''); setFormProvision(p.script || '');
-    setFormEnabled(p.enabled); setShowForm(true); setMessage('');
-  };
-
-  const savePreset = async () => {
-    if (!formName.trim()) { setMessage('Name is required'); return; }
-    if (!formProvision.trim()) { setMessage('Provision target is required'); return; }
-
-    const body = {
-      name: formName, channel: formChannel, type: 'preset',
-      precondition: formPrecondition || null,
-      script: formProvision, actions: null,
-      enabled: formEnabled,
-    };
-
-    try {
-      if (editId) {
-        await api.patch(`/scripts/${editId}`, body);
-        setMessage('Preset updated');
-      } else {
-        await api.post('/scripts', body);
-        setMessage('Preset created');
-      }
-      resetForm(); loadData();
-    } catch (err: any) {
-      setMessage(err.response?.data?.message || 'Failed to save');
-    }
-  };
-
-  const toggleEnabled = async (p: Preset) => {
-    try {
-      await api.patch(`/scripts/${p.id}`, { enabled: !p.enabled });
-      setMessage(p.enabled ? 'Preset disabled' : 'Preset enabled');
-      loadData();
-    } catch { setMessage('Failed to toggle'); }
-  };
-
-  const deletePreset = async (id: string) => {
-    if (!confirm('Delete this preset?')) return;
-    try { await api.delete(`/scripts/${id}`); setMessage('Preset deleted'); loadData(); }
-    catch { setMessage('Failed to delete'); }
-  };
-
-  const channels = ['all', 'bootstrap', 'default', 'inform'];
-  const filtered = channel && channel !== 'all'
-    ? presets.filter(p => p.channel === channel) : presets;
 
   return (
-    <div className="h-full">
-      <div className="flex items-center justify-between mb-6">
-        <div>
-          <h1 className="text-2xl font-black text-slate-900 dark:text-white">Presets</h1>
-          <p className="text-sm text-slate-500 mt-1">Regras de mapeamento que vinculam condições a scripts de provisionamento</p>
+    <Modal title={initial ? `Editar preset "${initial.name}"` : 'Novo preset'} onClose={onClose}>
+      <form onSubmit={submit} className="space-y-4">
+        <Field label="Nome" htmlFor="p-name"><input id="p-name" className={inputClass} value={name} onChange={(e) => setName(e.target.value)} required autoFocus /></Field>
+        <Field label="Quando avaliar" htmlFor="p-channel" hint={CHANNELS[channel]?.help}>
+          <select id="p-channel" className={inputClass} value={channel} onChange={(e) => setChannel(e.target.value)}>
+            {Object.entries(CHANNELS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+          </select>
+        </Field>
+        <Field label="Condição" htmlFor="p-pre" hint={<>Ex.: <code className="font-mono">Tags.reboot IS NOT NULL</code>. Em branco = todos. Condição inválida = não executa.</>}>
+          <input id="p-pre" className={`${inputClass} font-mono text-xs`} value={precondition} onChange={(e) => setPrecondition(e.target.value)} />
+        </Field>
+        <Field label="Executar o script" htmlFor="p-target">
+          <select id="p-target" className={inputClass} value={target} onChange={(e) => setTarget(e.target.value)} required>
+            {scripts.map((s) => <option key={s.id} value={s.name}>{s.name}{s.enabled ? '' : ' (desativado)'}</option>)}
+          </select>
+        </Field>
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} /> Preset ativo</label>
+        <div className="flex justify-end gap-2 pt-2">
+          <Button type="button" variant="ghost" onClick={onClose}>Cancelar</Button>
+          <Button type="submit" variant="primary" loading={saving} disabled={!target}>{initial ? 'Salvar' : 'Criar preset'}</Button>
         </div>
-        {!showForm && (
-          <button onClick={() => { resetForm(); setShowForm(true); }}
-            className="flex items-center gap-2 px-4 py-2 bg-primary text-white rounded-xl text-sm font-bold hover:opacity-90">
-            <Plus size={16} /> New Preset
-          </button>
+      </form>
+    </Modal>
+  );
+}
+
+export default function Presets() {
+  const isAdmin = useAuthStore((s) => s.user?.role === 'ADMIN');
+  const [all, setAll] = useState<Script[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [editing, setEditing] = useState<Script | 'new' | null>(null);
+
+  const load = () => {
+    setLoading(true);
+    api.get('/scripts')
+      .then(({ data }) => setAll(data || []))
+      .catch((err) => toast.error(apiErrorMessage(err, 'Não foi possível carregar os presets')))
+      .finally(() => setLoading(false));
+  };
+  useEffect(load, []);
+
+  const presets = all.filter((s) => s.type === 'preset');
+  const scripts = all.filter((s) => s.type === 'provision');
+  const byName = new Map(scripts.map((s) => [s.name, s]));
+
+  const toggle = async (p: Script) => {
+    try {
+      await api.patch(`/scripts/${p.id}`, { enabled: !p.enabled });
+      toast.success(p.enabled ? `Preset "${p.name}" desativado` : `Preset "${p.name}" ativado`);
+      load();
+    } catch (err) {
+      toast.error(apiErrorMessage(err));
+    }
+  };
+
+  const remove = async (p: Script) => {
+    if (!(await confirmDialog({ title: 'Excluir preset', message: `Excluir "${p.name}"? O script vinculado deixa de ser acionado por esta regra.`, confirmLabel: 'Excluir', danger: true }))) return;
+    try {
+      await api.delete(`/scripts/${p.id}`);
+      toast.success('Preset excluído');
+      load();
+    } catch (err) {
+      toast.error(apiErrorMessage(err));
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      <PageHeader title="Presets" subtitle="Regras que decidem quais scripts rodam em quais equipamentos"
+        actions={isAdmin && <Button variant="primary" icon={Plus} onClick={() => setEditing('new')} disabled={!scripts.length}>Novo preset</Button>} />
+
+      <Card padded={false}>
+        {loading ? <Spinner /> : presets.length === 0 ? (
+          <EmptyState icon={GitBranch} title="Nenhum preset" description="Scripts sem preset rodam direto pela condição deles." />
+        ) : (
+          <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+            {presets.map((p) => {
+              const ch = CHANNELS[p.channel] || { label: p.channel, tone: 'neutral' as const };
+              const target = p.script ? byName.get(p.script) : undefined;
+              return (
+                <li key={p.id} className={`flex flex-wrap items-center gap-3 px-5 py-4 ${p.enabled ? '' : 'opacity-60'}`}>
+                  <div className="flex-1 min-w-[240px]">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-slate-900 dark:text-white">{p.name}</span>
+                      <Pill tone={ch.tone} dot={false}>{ch.label}</Pill>
+                      {!p.enabled && <Pill tone="neutral" dot={false}>Desativado</Pill>}
+                    </div>
+                    <p className="text-xs mt-1 flex flex-wrap items-center gap-1.5">
+                      <code className="font-mono text-slate-500 break-all">{p.precondition || 'Todos os equipamentos'}</code>
+                      <ArrowRight size={12} className="text-slate-400" />
+                      {target ? (
+                        <Link to="/provisions" className="font-semibold text-primary hover:underline">{target.name}{!target.enabled && ' (script desativado)'}</Link>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 text-danger"><AlertTriangle size={12} /> script "{p.script}" não existe</span>
+                      )}
+                    </p>
+                  </div>
+                  {isAdmin && (
+                    <div className="flex items-center gap-1">
+                      <label className="relative inline-flex items-center cursor-pointer mr-2" title={p.enabled ? 'Desativar' : 'Ativar'}>
+                        <input type="checkbox" checked={p.enabled} onChange={() => toggle(p)} className="sr-only peer" aria-label={`Preset ${p.name} ativo`} />
+                        <div className="w-10 h-5 bg-slate-200 dark:bg-slate-700 rounded-full peer peer-checked:bg-primary after:content-[''] after:absolute after:top-0.5 after:start-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-5" />
+                      </label>
+                      <button onClick={() => setEditing(p)} className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800" aria-label={`Editar ${p.name}`}><Edit2 size={15} /></button>
+                      <button onClick={() => remove(p)} className="p-1.5 rounded-lg text-danger hover:bg-danger/10" aria-label={`Excluir ${p.name}`}><Trash2 size={15} /></button>
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
         )}
-      </div>
+      </Card>
 
-      {message && (
-        <div className="mb-4 p-3 bg-slate-50 dark:bg-slate-800 rounded-xl text-sm text-slate-600 dark:text-slate-300 flex items-center justify-between">
-          <span>{message}</span>
-          <button onClick={() => setMessage('')} className="text-slate-400 hover:text-slate-600"><X size={14} /></button>
-        </div>
-      )}
-
-      {showForm && (
-        <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-6 mb-6">
-          <div className="flex items-center gap-3 mb-6">
-            <div className="w-10 h-10 bg-amber-500/10 rounded-xl flex items-center justify-center">
-              <GitBranch size={20} className="text-amber-500" />
-            </div>
-            <div>
-              <h3 className="text-base font-bold text-slate-900 dark:text-white">{editId ? 'Edit Preset' : 'New Preset'}</h3>
-              <p className="text-xs text-slate-500">A preset links a precondition + channel to a provision script</p>
-            </div>
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
-            <div>
-              <label className="block text-xs font-semibold text-slate-500 mb-1">Name</label>
-              <input type="text" value={formName} onChange={e => setFormName(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-mono focus:ring-2 focus:ring-primary/20 outline-none" />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-500 mb-1">Channel</label>
-              <select value={formChannel} onChange={e => setFormChannel(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm">
-                <option value="bootstrap">bootstrap</option>
-                <option value="default">default</option>
-                <option value="inform">inform</option>
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-500 mb-1">Provision Target</label>
-              <select value={formProvision} onChange={e => setFormProvision(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm">
-                {provisions.map(p => <option key={p.id} value={p.name}>{p.name}</option>)}
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-500 mb-1">
-                <input type="checkbox" checked={formEnabled} onChange={e => setFormEnabled(e.target.checked)}
-                  className="mr-2 rounded border-slate-300 text-primary" />
-                Enabled
-              </label>
-            </div>
-          </div>
-          <div className="mb-4">
-            <label className="block text-xs font-semibold text-slate-500 mb-1">Precondition</label>
-            <textarea value={formPrecondition} onChange={e => setFormPrecondition(e.target.value)} rows={3}
-              placeholder='DeviceID.ProductClass = "F670L" AND InternetGatewayDevice.DeviceInfo.SoftwareVersion <> "V1.0"'
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-mono" />
-          </div>
-          <div className="flex items-center gap-3">
-            <button onClick={savePreset}
-              className="flex items-center gap-2 px-5 py-2.5 bg-amber-500 text-white rounded-xl text-sm font-bold hover:opacity-90">
-              <Save size={16} /> {editId ? 'Update' : 'Create'}
-            </button>
-            <button onClick={resetForm}
-              className="px-4 py-2.5 text-slate-500 rounded-xl text-sm font-bold hover:bg-slate-100 dark:hover:bg-slate-800">Cancel</button>
-          </div>
-        </div>
-      )}
-
-      <div className="flex gap-2 mb-4">
-        {channels.map(c => (
-          <button key={c} onClick={() => setChannel(c === 'all' ? '' : c)}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold ${(channel === c) || (!channel && c === 'all') ? 'bg-primary text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-500 hover:bg-slate-200'}`}>
-            {c.charAt(0).toUpperCase() + c.slice(1)}
-          </button>
-        ))}
-        <span className="text-xs text-slate-400 self-center ml-auto">{filtered.length} presets</span>
-      </div>
-
-      <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
-        <table className="w-full text-sm">
-          <thead>
-            <tr className="border-b border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50">
-              <th className="text-left py-3 px-4 text-xs font-bold text-slate-400 uppercase">Preset</th>
-              <th className="text-left py-3 px-4 text-xs font-bold text-slate-400 uppercase">Channel</th>
-              <th className="text-left py-3 px-4 text-xs font-bold text-slate-400 uppercase">→ Provision</th>
-              <th className="text-left py-3 px-4 text-xs font-bold text-slate-400 uppercase">Precondition</th>
-              <th className="text-center py-3 px-4 text-xs font-bold text-slate-400 uppercase">Enabled</th>
-              <th className="text-right py-3 px-4 text-xs font-bold text-slate-400 uppercase">Actions</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-            {filtered.length === 0 ? (
-              <tr><td colSpan={6} className="py-12 text-center text-sm text-slate-400">No presets defined</td></tr>
-            ) : filtered.map(p => (
-              <tr key={p.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
-                <td className="py-3 px-4 font-bold text-slate-900 dark:text-white">{p.name}</td>
-                <td className="py-3 px-4">
-                  <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${CHANNEL_COLORS[p.channel]}`}>{p.channel}</span>
-                </td>
-                <td className="py-3 px-4">
-                  <span className="text-xs font-mono text-primary font-bold">{p.script}</span>
-                </td>
-                <td className="py-3 px-4 max-w-xs truncate">
-                  {p.precondition ? (
-                    <span className="text-[10px] font-mono text-slate-500 bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">{p.precondition}</span>
-                  ) : <span className="text-slate-300">—</span>}
-                </td>
-                <td className="py-3 px-4 text-center">
-                  <button onClick={() => toggleEnabled(p)}
-                    className={`${p.enabled ? 'text-success' : 'text-slate-400'}`}>
-                    {p.enabled ? <ToggleRight size={18} /> : <ToggleLeft size={18} />}
-                  </button>
-                </td>
-                <td className="py-3 px-4 text-right">
-                  <button onClick={() => openEdit(p)} className="p-1.5 text-slate-400 hover:text-primary rounded-lg hover:bg-slate-100"><Edit3 size={14} /></button>
-                  <button onClick={() => deletePreset(p.id)} className="p-1.5 text-slate-400 hover:text-danger rounded-lg hover:bg-slate-100"><Trash2 size={14} /></button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+      {editing && <PresetForm initial={editing === 'new' ? undefined : editing} scripts={scripts} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />}
     </div>
   );
 }

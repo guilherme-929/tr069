@@ -8,6 +8,7 @@ import { Roles } from '../common/roles.decorator';
 import { CurrentUser } from '../common/current-user.decorator';
 import { Role } from '@prisma/client';
 import { Public } from '../auth/public.decorator';
+import { isGenieacsEngine } from './genieacs/genieacs-bridge.service';
 
 @ApiTags('ACS')
 @Controller()
@@ -20,6 +21,12 @@ export class AcsController {
   @Public()
   @Post('cwmp')
   async handleCwmp(@Body() body: string, @Req() req: any, @Res() res: any) {
+    // Com o GenieACS, o CWMP é atendido na porta 7547 pelo container genieacs-cwmp.
+    // Esta rota (porta 3000) não tem autenticação e não pode ficar ativa.
+    if (isGenieacsEngine()) {
+      res.status(404).send();
+      return;
+    }
     // Get real client IP considering nginx proxy (X-Forwarded-For, X-Real-IP)
     const clientIp = req.headers['x-forwarded-for']?.split(',')[0]?.trim()
       || req.headers['x-real-ip']

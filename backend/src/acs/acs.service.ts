@@ -4,6 +4,7 @@ import * as https from 'https';
 import { PrismaService } from '../common/prisma.service';
 import { CwmpService } from './cwmp.service';
 import { ConfigService } from '../system-config/config.service';
+import { GenieacsBridgeService, isGenieacsEngine } from './genieacs/genieacs-bridge.service';
 
 @Injectable()
 export class AcsService implements OnModuleInit {
@@ -17,10 +18,17 @@ export class AcsService implements OnModuleInit {
     private prisma: PrismaService,
     private cwmp: CwmpService,
     private configService: ConfigService,
+    private bridge: GenieacsBridgeService,
   ) {}
 
   onModuleInit() {
-    this.startAcsServer();
+    // Com o GenieACS como motor, a porta 7547 pertence ao container genieacs-cwmp.
+    // O servidor CWMP próprio só sobe com ACS_ENGINE=legacy.
+    if (isGenieacsEngine()) {
+      this.logger.log('CWMP atendido pelo GenieACS — servidor CWMP interno desativado');
+    } else {
+      this.startAcsServer();
+    }
     this.resolveTenantId().catch(() => this.logger.warn('Could not pre-cache tenant ID'));
   }
 
@@ -58,7 +66,7 @@ export class AcsService implements OnModuleInit {
         const contentType = req.headers['content-type'] || '';
         const isSoap = contentType.includes('text/xml') || contentType.includes('application/soap') || body.includes('<soap:Envelope') || body.includes('<soapenv:Envelope') || body.includes('<SOAP-ENV:Envelope');
 
-        if (!serial || serial === process.env.ACS_AUTH_USERNAME || serial === 'alemnet') {
+        if (!serial || serial === process.env.ACS_AUTH_USERNAME) {
           serial = this.serialByIp.get(clientIp) || serial || '';
         }
 
@@ -380,6 +388,9 @@ export class AcsService implements OnModuleInit {
   }
 
   async sendConnectionRequest(deviceId: string): Promise<{ success: boolean; message: string; statusCode?: number; executedImmediately?: boolean; queued?: boolean }> {
+    if (isGenieacsEngine()) {
+      return this.bridge.connectionRequest(deviceId);
+    }
     const device = await this.prisma.device.findUnique({
       where: { id: deviceId },
       include: { tenant: true },
@@ -473,7 +484,26 @@ export class AcsService implements OnModuleInit {
       where: { tenantId, createdAt: { gte: new Date(new Date().setHours(0, 0, 0, 0)) } },
     });
 
-    return { online, offline, totalDevices, totalModels, totalFirmwares, provisionedToday, alerts };
+    const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const [pendingTasks, failedTasks24h, completedTasks24h, alertsBySeverity, lastDevice, firmwareVersions] = await Promise.all([
+      this.prisma.task.count({ where: { tenantId, status: { in: ['PENDING', 'IN_PROGRESS'] } } }),
+      this.prisma.task.count({ where: { tenantId, status: 'FAILED', updatedAt: { gte: since24h } } }),
+      this.prisma.task.count({ where: { tenantId, status: 'COMPLETED', updatedAt: { gte: since24h } } }),
+      this.prisma.alert.groupBy({ by: ['severity'], where: { tenantId, resolved: false }, _count: { _all: true } }),
+      this.prisma.device.findFirst({ where: { tenantId }, orderBy: { lastInform: 'desc' }, select: { lastInform: true } }),
+      this.prisma.device.groupBy({ by: ['firmwareVersion', 'modelName'], where: { tenantId }, _count: { _all: true } }),
+    ]);
+
+    return {
+      online, offline, totalDevices, totalModels, totalFirmwares, provisionedToday, alerts,
+      pendingTasks, failedTasks24h, completedTasks24h,
+      openAlerts: Object.fromEntries(alertsBySeverity.map((a) => [a.severity, a._count._all])),
+      lastInformAt: lastDevice?.lastInform ?? null,
+      fleet: firmwareVersions
+        .map((f) => ({ model: f.modelName, firmware: f.firmwareVersion || '—', count: f._count._all }))
+        .sort((a, b) => b.count - a.count)
+        .slice(0, 8),
+    };
   }
 
   async getProvisioningPerHour(tenantId: string) {
@@ -590,10 +620,16 @@ export class AcsService implements OnModuleInit {
     const username = decoded.slice(0, colonIndex);
     const password = decoded.slice(colonIndex + 1);
 
-    const configUser = await this.configService.getValue('default', 'acs.default.username');
-    const configPass = await this.configService.getValue('default', 'acs.default.password');
-    const expectedUser = configUser || process.env.ACS_AUTH_USERNAME || 'alemnet';
-    const expectedPass = configPass || process.env.ACS_AUTH_PASSWORD || 'alemnet';
+    // Modo legado: mesma fonte de credencial do GenieACS (Tenant), com fallback no .env.
+    const tenant = await this.prisma.tenant.findFirst({ where: { slug: 'default-isp' } }) || await this.prisma.tenant.findFirst();
+    const expectedUser = tenant?.acsUsername || process.env.ACS_AUTH_USERNAME || '';
+    const expectedPass = tenant?.acsPassword || process.env.ACS_AUTH_PASSWORD || '';
+    if (!expectedUser || !expectedPass) {
+      this.logger.error('Credencial CWMP não configurada — recusando conexão');
+      res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="TR-069 ACS"' });
+      res.end('Unauthorized');
+      return false;
+    }
 
     if (username !== expectedUser || password !== expectedPass) {
       this.logger.warn(`CWMP auth failed for user: ${username}`);

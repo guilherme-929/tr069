@@ -73,8 +73,10 @@ export class ScriptsService {
   }
 
   async getScriptsForChannel(tenantId: string, channel: string) {
+    // Ordem determinística: com scripts conflitantes o resultado é sempre o mesmo.
     return this.prisma.script.findMany({
       where: { tenantId, channel, enabled: true, type: 'provision' },
+      orderBy: { name: 'asc' },
     });
   }
 
@@ -100,158 +102,170 @@ export class ScriptsService {
     });
   }
 
+  // =============================================================== condições
+
+  /**
+   * Avalia a pré-condição de um script/preset.
+   * Sintaxe: termos unidos por AND/OR (AND tem precedência), sem parênteses.
+   * Termo desconhecido ou inválido → FALSO (falha fechada): um script nunca
+   * deve rodar em todos os equipamentos por causa de uma condição mal escrita.
+   */
   evaluatePrecondition(precondition: string | null, device: any): boolean {
-    if (!precondition) return true;
+    if (!precondition || !precondition.trim()) return true;
+    if (/[()]/.test(precondition.replace(/"[^"]*"|'[^']*'/g, ''))) {
+      this.warnOnce(`paren:${precondition}`, `Pré-condição com parênteses não suportada (script não executado): ${precondition}`);
+      return false;
+    }
     try {
       const params = (device.parameters as Record<string, string>) || {};
       const tags: string[] = device.tags || [];
-
-      const expressions = precondition.split(' AND ').map(e => e.trim());
-      for (const expr of expressions) {
-        if (!this.evaluateSingleCondition(expr, params, tags, device)) return false;
-      }
-      return true;
+      return precondition
+        .split(/\s+OR\s+/i)
+        .some((group) => group.split(/\s+AND\s+/i).every((term) => this.evaluateTerm(term.trim(), params, tags, device)));
     } catch {
       return false;
     }
   }
 
-  private evaluateSingleCondition(expr: string, params: Record<string, string>, tags: string[], device?: any): boolean {
-    const tagMatch = expr.match(/Tags\.(\S+)\s+IS\s+NOT\s+NULL/i);
-    if (tagMatch) {
-      const tagName = tagMatch[1].toLowerCase();
-      return tags.some(t => t.toLowerCase() === tagName);
-    }
+  /**
+   * Lote do Inform: as ações setParameter de TODOS os scripts são acumuladas e
+   * só no fim viram (no máximo) uma tarefa, com o valor final de cada parâmetro.
+   * Scripts conflitantes deixam de criar/cancelar tarefas a cada Inform.
+   */
+  private batches = new Map<string, { tenantId: string; values: Map<string, { value: any; script: string }> }>();
 
-    const tagNullMatch = expr.match(/Tags\.(\S+)\s+IS\s+NULL/i);
-    if (tagNullMatch) {
-      const tagName = tagNullMatch[1].toLowerCase();
-      return !tags.some(t => t.toLowerCase() === tagName);
-    }
-
-    const paramEqMatch = expr.match(/(\S+)\s*=\s*"([^"]+)"/);
-    if (paramEqMatch) {
-      const paramPath = paramEqMatch[1];
-      const expected = paramEqMatch[2];
-      const actual = params[paramPath];
-      return actual === expected;
-    }
-
-    const paramNeqMatch = expr.match(/(\S+)\s*<>\s*"([^"]+)"/);
-    if (paramNeqMatch) {
-      const paramPath = paramNeqMatch[1];
-      const expected = paramNeqMatch[2];
-      const actual = params[paramPath];
-      return actual !== expected;
-    }
-
-    if (expr.includes(' OR ')) {
-      const parts = expr.split(' OR ').map(e => e.trim());
-      return parts.some(p => this.evaluateSingleCondition(p, params, tags, device));
-    }
-
-    // Check manufacturer field directly (not from parameters)
-    if (device) {
-      const manMatch = expr.match(/^Manufacturer\s*=\s*"([^"]+)"/i);
-      if (manMatch) {
-        const expected = manMatch[1].toLowerCase();
-        const actual = (device.manufacturer || '').toLowerCase();
-        return actual === expected;
-      }
-
-      const manNeqMatch = expr.match(/^Manufacturer\s*<>\s*"([^"]+)"/i);
-      if (manNeqMatch) {
-        const expected = manNeqMatch[1].toLowerCase();
-        const actual = (device.manufacturer || '').toLowerCase();
-        return actual !== expected;
-      }
-
-      const modelMatch = expr.match(/^ModelName\s*=\s*"([^"]+)"/i);
-      if (modelMatch) {
-        const expected = modelMatch[1].toLowerCase();
-        const actual = (device.modelName || '').toLowerCase();
-        return actual === expected;
-      }
-
-      const modelNeqMatch = expr.match(/^ModelName\s*<>\s*"([^"]+)"/i);
-      if (modelNeqMatch) {
-        const expected = modelNeqMatch[1].toLowerCase();
-        const actual = (device.modelName || '').toLowerCase();
-        return actual !== expected;
-      }
-    }
-
-    return true;
+  beginBatch(deviceId: string, tenantId: string) {
+    this.batches.set(deviceId, { tenantId, values: new Map() });
   }
+
+  async flushBatch(deviceId: string) {
+    const batch = this.batches.get(deviceId);
+    this.batches.delete(deviceId);
+    if (!batch || batch.values.size === 0) return;
+    const applied: string[] = [];
+    for (const [path, { value, script }] of batch.values) {
+      const r = await this.createSetParamTask(deviceId, path, value, batch.tenantId);
+      if (r.status === 'queued') applied.push(`${path} = ${value} (${script})`);
+    }
+    if (applied.length) {
+      await this.prisma.log.create({
+        data: {
+          action: 'SCRIPT_EXECUTION', entity: 'DEVICE', entityId: deviceId, deviceId, tenantId: batch.tenantId,
+          detail: `Scripts alteraram ${applied.length} parâmetro(s): ${applied.join('; ')}`.slice(0, 1000),
+        },
+      });
+    }
+  }
+
+  private readonly warned = new Set<string>();
+  private warnOnce(key: string, msg: string) {
+    if (this.warned.has(key)) return;
+    this.warned.add(key);
+    if (this.warned.size > 1000) this.warned.clear();
+    this.logger.warn(msg);
+  }
+
+  /** Valor de um caminho, incluindo os aliases DeviceID.* do GenieACS. */
+  private valueOf(path: string, params: Record<string, string>, device: any): string | undefined {
+    const alias: Record<string, () => string | undefined> = {
+      'DeviceID.Manufacturer': () => device?.manufacturer,
+      'DeviceID.ProductClass': () => device?.modelName,
+      'DeviceID.SerialNumber': () => device?.serial,
+      'DeviceID.OUI': () => device?.acsDeviceId?.split('-')[0] || params['InternetGatewayDevice.DeviceInfo.ManufacturerOUI'] || params['Device.DeviceInfo.ManufacturerOUI'],
+      Manufacturer: () => device?.manufacturer,
+      ModelName: () => device?.modelName,
+    };
+    const v = alias[path] ? alias[path]() : params[path];
+    return v === undefined || v === null ? undefined : String(v);
+  }
+
+  private evaluateTerm(term: string, params: Record<string, string>, tags: string[], device: any): boolean {
+    let m: RegExpMatchArray | null;
+    if ((m = term.match(/^Tags\.(\S+)\s+IS\s+NOT\s+NULL$/i))) { const tag = m[1].toLowerCase(); return tags.some((t) => t.toLowerCase() === tag); }
+    if ((m = term.match(/^Tags\.(\S+)\s+IS\s+NULL$/i))) { const tag = m[1].toLowerCase(); return !tags.some((t) => t.toLowerCase() === tag); }
+    if ((m = term.match(/^(\S+)\s+IS\s+NOT\s+NULL$/i))) return this.valueOf(m[1], params, device) !== undefined;
+    if ((m = term.match(/^(\S+)\s+IS\s+NULL$/i))) return this.valueOf(m[1], params, device) === undefined;
+    if ((m = term.match(/^(\S+)\s*(=|<>|!=)\s*"([^"]*)"$/)) || (m = term.match(/^(\S+)\s*(=|<>|!=)\s*'([^']*)'$/))) {
+      const actual = this.valueOf(m[1], params, device);
+      const eq = actual !== undefined && sameValue(actual, m[3], /^(DeviceID\.Manufacturer|Manufacturer|ModelName)$/i.test(m[1]));
+      return m[2] === '=' ? eq : !eq;
+    }
+    if ((m = term.match(/^(\S+)\s*(=|<>|!=|>=|<=|>|<)\s*(-?\d+(?:\.\d+)?)$/))) {
+      const actual = Number(this.valueOf(m[1], params, device));
+      const expected = Number(m[3]);
+      if (Number.isNaN(actual)) return m[2] === '<>' || m[2] === '!=';
+      switch (m[2]) {
+        case '=': return actual === expected;
+        case '<>': case '!=': return actual !== expected;
+        case '>': return actual > expected;
+        case '<': return actual < expected;
+        case '>=': return actual >= expected;
+        case '<=': return actual <= expected;
+      }
+    }
+    if (/^true$/i.test(term)) return true;
+    if (/^false$/i.test(term)) return false;
+    this.warnOnce(`term:${term}`, `Termo de pré-condição não reconhecido (tratado como falso): "${term}"`);
+    return false;
+  }
+
+  // =============================================================== execução
 
   async executePresets(tenantId: string, deviceId: string, channel: string, device: any) {
     const presets = await this.getPresetsForChannel(tenantId, channel);
     for (const preset of presets) {
       if (!this.evaluatePrecondition(preset.precondition, device)) continue;
       const provisionName = preset.script;
-      if (!provisionName) {
-        this.logger.warn(`Preset "${preset.name}" has no provision target`);
-        continue;
-      }
-      this.logger.log(`Preset "${preset.name}" → executing provision "${provisionName}" for device ${deviceId}`);
+      if (!provisionName) continue;
+      this.logger.debug(`Preset "${preset.name}" → provision "${provisionName}" (${deviceId})`);
       await this.executeScriptByName(provisionName, deviceId, tenantId);
     }
   }
 
-  async executeScript(scriptId: string, deviceId: string, tenantId: string) {
+  /**
+   * Executa as ações de um script. Só grava histórico (ScriptExecution/Log)
+   * quando algo mudou ou falhou — scripts rodam a cada Inform de cada
+   * equipamento e registrar execuções sem efeito encheria o banco.
+   */
+  async executeScript(scriptId: string, deviceId: string, tenantId: string, opts: { record?: 'always' | 'changes' } = {}) {
     const script = await this.prisma.script.findUnique({ where: { id: scriptId } });
     if (!script || !script.enabled) return;
+    const actions = Array.isArray(script.actions) ? (script.actions as unknown as ScriptAction[]) : [];
 
-    this.logger.log(`Executing script "${script.name}" for device ${deviceId}`);
+    const results: (ActionResult & { changed?: boolean })[] = [];
+    for (const action of actions) {
+      try {
+        const outcome = await this.executeAction(action, deviceId, tenantId, script.name);
+        results.push({ action, status: outcome.status, changed: outcome.changed, ...(outcome.note && { error: outcome.note }) });
+      } catch (err: any) {
+        const msg = err.message || 'Erro desconhecido';
+        this.logger.error(`Script "${script.name}" action failed: ${msg}`);
+        results.push({ action, status: 'FAILED', error: msg });
+      }
+    }
 
-    const execution = await this.prisma.scriptExecution.create({
+    const failed = results.filter((r) => r.status === 'FAILED').length;
+    const changed = results.some((r) => r.changed);
+    const blocked = results.some((r) => r.status === 'SKIPPED' && r.error?.startsWith('Bloqueado'));
+    if ((opts.record || 'changes') === 'changes' && !changed && !failed) return;
+
+    await this.prisma.scriptExecution.create({
       data: {
         scriptId: script.id,
         scriptName: script.name,
         deviceId,
-        status: 'PENDING',
+        status: failed ? 'FAILED' : 'COMPLETED',
+        result: results as any,
+        error: failed ? `${failed} de ${results.length} ação(ões) falharam` : null,
         tenantId,
       },
     });
-
-    if (!script.actions || !Array.isArray(script.actions)) {
-      await this.prisma.scriptExecution.update({
-        where: { id: execution.id },
-        data: { status: 'COMPLETED', result: [] },
-      });
-      return;
-    }
-
-    const results: ActionResult[] = [];
-    let hasError = false;
-
-    for (const action of script.actions as unknown as ScriptAction[]) {
-      try {
-        await this.executeAction(action, deviceId, tenantId);
-        results.push({ action, status: 'COMPLETED' });
-      } catch (err: any) {
-        hasError = true;
-        const errorMsg = err.message || 'Unknown error';
-        this.logger.error(`Script "${script.name}" action failed: ${errorMsg}`);
-        results.push({ action, status: 'FAILED', error: errorMsg });
-      }
-    }
-
-    await this.prisma.scriptExecution.update({
-      where: { id: execution.id },
-      data: {
-        status: hasError ? 'FAILED' : 'COMPLETED',
-        result: results as any,
-        error: hasError ? `${results.filter(r => r.status === 'FAILED').length} of ${results.length} actions failed` : null,
-      },
-    });
-
     await this.prisma.log.create({
       data: {
         action: 'SCRIPT_EXECUTION',
         entity: 'DEVICE',
         entityId: deviceId,
-        detail: `Script "${script.name}" ${hasError ? 'FAILED' : 'COMPLETED'}: ${results.filter(r => r.status === 'COMPLETED').length}/${results.length} actions ok`,
+        detail: `Script "${script.name}": ${results.filter((r) => r.changed).length} alteração(ões)${blocked ? ', ação bloqueada' : ''}${failed ? `, ${failed} falha(s)` : ''}`,
         deviceId,
         tenantId,
       },
@@ -260,160 +274,190 @@ export class ScriptsService {
 
   async executeScriptByName(name: string, deviceId: string, tenantId: string) {
     const script = await this.prisma.script.findUnique({ where: { name } });
-    if (!script || !script.enabled) {
-      this.logger.warn(`Provision "${name}" not found or disabled`);
-      return;
-    }
+    if (!script || !script.enabled) return;
     await this.executeScript(script.id, deviceId, tenantId);
   }
 
-  private async executeAction(action: ScriptAction, deviceId: string, tenantId: string) {
+  private async executeAction(action: ScriptAction, deviceId: string, tenantId: string, scriptName = ''): Promise<{ status: ActionResult['status']; changed: boolean; note?: string }> {
     switch (action.type) {
       case 'log':
-        this.logger.log(`[Script] ${action.message}`);
-        break;
-
-      case 'setParameter':
-        await this.createSetParamTask(deviceId, action.path!, action.value, tenantId);
-        break;
-
-      case 'getParameter':
-        await this.createGetParamTask(deviceId, action.path!, tenantId);
-        break;
-
+        this.logger.debug(`[Script] ${action.message}`);
+        return { status: 'COMPLETED', changed: false };
+      case 'setParameter': {
+        const batch = this.batches.get(deviceId);
+        if (batch && action.path) {
+          // O último script (ordem alfabética) define o valor final do parâmetro
+          batch.values.set(action.path, { value: action.value, script: scriptName });
+          return { status: 'COMPLETED', changed: false };
+        }
+        const r = await this.createSetParamTask(deviceId, action.path!, action.value, tenantId);
+        return { status: r.status === 'queued' || r.status === 'unchanged' ? 'COMPLETED' : 'SKIPPED', changed: r.status === 'queued', note: r.note };
+      }
+      case 'getParameter': {
+        const queued = await this.createGetParamTask(deviceId, action.path!, tenantId);
+        return { status: 'COMPLETED', changed: queued };
+      }
       case 'setTag':
-        await this.setDeviceTag(deviceId, action.tag!, true);
-        break;
-
+        return { status: 'COMPLETED', changed: await this.setDeviceTag(deviceId, action.tag!, true) };
       case 'clearTag':
-        await this.setDeviceTag(deviceId, action.tag!, false);
-        break;
-
+        return { status: 'COMPLETED', changed: await this.setDeviceTag(deviceId, action.tag!, false) };
       default:
-        this.logger.warn(`Unknown script action type: ${action.type}`);
+        return { status: 'SKIPPED', changed: false, note: `Tipo de ação não suportado: ${action.type}` };
     }
   }
 
-  private async createGetParamTask(deviceId: string, path: string, tenantId: string) {
-    if (!path) return;
-
-    // If device has discovered parameter tree, match script path against
-    // discovered leaves to avoid requesting paths that don't exist.
-    const device = await this.prisma.device.findUnique({ where: { id: deviceId } });
+  /** Leituras: uma única tarefa pendente por equipamento, sem repetir valores lidos há pouco. */
+  private async createGetParamTask(deviceId: string, path: string, tenantId: string): Promise<boolean> {
+    if (!path) return false;
+    const device = await this.prisma.device.findUnique({ where: { id: deviceId }, select: { parameters: true, parameterMeta: true } });
     const allParams = (device?.parameters as Record<string, any>) || {};
-    const discovered = allParams.__discovered__ || {};
-    const discoveredLeaves: string[] = discovered._leaves || [];
+    const meta = (device?.parameterMeta as Record<string, string>) || {};
+    const leaves: string[] = allParams.__discovered__?._leaves || [];
 
-    let names: string[] = [];
-    if (path.includes('*') && discoveredLeaves.length > 0) {
-      // Use discovered leaves that match the path pattern (replace * with .* for regex)
-      const regex = new RegExp('^' + path.replace(/\./g, '\\.').replace(/\*/g, '[^.]*') + '$');
-      names = discoveredLeaves.filter(l => regex.test(l));
-    } else if (path.includes('*')) {
-      // No discovery yet, expand wildcards 1..8 as before
-      for (let i = 1; i <= 8; i++) {
-        names.push(path.replace(/\*/g, String(i)));
-      }
+    let names: string[];
+    if (path.includes('*')) {
+      if (!leaves.length) return false; // sem descoberta ainda: a árvore é lida na descoberta
+      const re = new RegExp('^' + path.replace(/\./g, '\\.').replace(/\*/g, '[^.]*') + '$');
+      names = leaves.filter((l) => re.test(l));
     } else {
-      // No wildcards, use as-is
-      names.push(path);
+      names = [path];
     }
+    // Não relê o que foi lido na última hora
+    const fresh = Date.now() - READ_FRESH_MS;
+    names = names.filter((n) => !meta[n] || new Date(meta[n]).getTime() < fresh);
+    if (!names.length) return false;
 
-    if (names.length === 0) {
-      this.logger.warn(`[createGetParamTask] No matching discovered params for path "${path}" on device ${deviceId}`);
-      return;
-    }
-
-    const existingPending = await this.prisma.task.count({
-      where: { deviceId, status: 'PENDING', type: 'GetParameterValues' },
+    const pending = await this.prisma.task.findFirst({
+      where: { deviceId, status: 'PENDING', type: 'GetParameterValues', payload: { path: ['source'], equals: 'script' } as any },
     });
-
-    if (existingPending < 50) {
-      for (const name of names) {
-        const dup = await this.prisma.task.count({
-          where: { deviceId, status: 'PENDING', type: 'GetParameterValues', payload: { path: ['names'], equals: [name] } as any },
-        });
-        if (dup > 0) continue;
-        await this.prisma.task.create({
-          data: {
-            deviceId,
-            type: 'GetParameterValues',
-            status: 'PENDING',
-            payload: { names: [name] },
-            tenantId,
-          },
-        });
-      }
+    if (pending) {
+      const current: string[] = (pending.payload as any)?.names || [];
+      const merged = [...new Set([...current, ...names])];
+      if (merged.length === current.length) return false;
+      await this.prisma.task.update({ where: { id: pending.id }, data: { payload: { names: merged, source: 'script' } } });
+      return true;
     }
+    await this.prisma.task.create({
+      data: { deviceId, type: 'GetParameterValues', status: 'PENDING', payload: { names, source: 'script' }, tenantId },
+    });
+    return true;
   }
 
-  private async createSetParamTask(deviceId: string, path: string, value: any, tenantId: string) {
-    const device = await this.prisma.device.findUnique({
-      where: { id: deviceId },
-      include: { model: true },
-    });
-    if (!device) return;
+  /**
+   * Escritas: só envia quando o valor é diferente do atual (idempotente) e
+   * consolida todas as alterações dos scripts numa única tarefa pendente.
+   * Parâmetros que tirariam o equipamento deste ACS são bloqueados.
+   */
+  private async createSetParamTask(deviceId: string, path: string, value: any, tenantId: string): Promise<{ status: 'queued' | 'unchanged' | 'blocked' | 'skipped'; note?: string }> {
+    if (!path) return { status: 'skipped', note: 'Ação sem caminho' };
+    const device = await this.prisma.device.findUnique({ where: { id: deviceId }, include: { model: true, tenant: true } });
+    if (!device) return { status: 'skipped' };
 
-    const model = device.model;
-    if (model) {
-      const unsupported = (model.unsupportedParameters as string[]) || [];
-      if (unsupported.includes(path)) {
-        this.logger.warn(`[createSetParamTask] Skipping unsupported path "${path}" for device ${device.serial} (model: ${model.name})`);
-        return;
-      }
-    }
+    const unsupported = (device.model?.unsupportedParameters as string[]) || [];
+    if (unsupported.includes(path)) return { status: 'skipped', note: 'Parâmetro não suportado pelo modelo' };
 
-    // Skip if path namespace doesn't match the device's data model
     const deviceParams = (device.parameters as Record<string, any>) || {};
-    const hasTR181 = Object.keys(deviceParams).some(k => k.startsWith('Device.'));
-    const hasTR098 = Object.keys(deviceParams).some(k => k.startsWith('InternetGatewayDevice.'));
-    const isTR181Path = path.startsWith('Device.');
-    const isTR098Path = path.startsWith('InternetGatewayDevice.');
+    const keys = Object.keys(deviceParams);
+    const root = keys.some((k) => k.startsWith('InternetGatewayDevice.')) ? 'InternetGatewayDevice'
+      : keys.some((k) => k.startsWith('Device.')) ? 'Device' : null;
+    if (root && !path.startsWith(root + '.')) return { status: 'skipped', note: `Caminho de outro modelo de dados (equipamento usa ${root})` };
 
-    if (hasTR181 && !hasTR098 && isTR098Path) {
-      this.logger.warn(`[createSetParamTask] Skipping TR-098 path "${path}" for TR-181 device ${device.serial} (model: ${model?.name || 'unknown'})`);
-      return;
-    }
-    if (hasTR098 && !hasTR181 && isTR181Path) {
-      this.logger.warn(`[createSetParamTask] Skipping TR-181 path "${path}" for TR-098 device ${device.serial} (model: ${model?.name || 'unknown'})`);
-      return;
+    const leaves: string[] = deviceParams.__discovered__?._leaves || [];
+    if (leaves.length > 0 && !(path in deviceParams) && !leaves.includes(path)) {
+      this.warnOnce(`missing:${device.modelName}:${path}`, `Parâmetro inexistente no ${device.modelName} (script ignorado): ${path}`);
+      return { status: 'skipped', note: 'Parâmetro não existe neste equipamento' };
     }
 
-    const existingPending = await this.prisma.task.count({
-      where: { deviceId, status: 'PENDING', type: 'SetParameterValues' },
+    const guard = this.guardProtected(path, value, device.acsPublicUrlOverride || device.tenant?.acsPublicUrl);
+    if (guard) {
+      this.warnOnce(`guard:${path}:${value}`, `${guard} (${path} = ${value})`);
+      return { status: 'blocked', note: guard };
+    }
+
+    const desired = String(value ?? '');
+    const current = deviceParams[path];
+    const isCurrent = current !== undefined && typeof current !== 'object' && sameValue(String(current), desired);
+
+    const active = await this.prisma.task.findMany({
+      where: { deviceId, status: { in: ['PENDING', 'IN_PROGRESS'] }, type: { in: ['SetParameterValues', 'Provision'] } },
+      select: { id: true, status: true, payload: true },
     });
+    const valueIn = (payload: any): string | undefined => {
+      if (payload?.parameters && path in payload.parameters) return String(payload.parameters[path]);
+      const hit = Array.isArray(payload?.params) ? payload.params.find((p: any) => p?.name === path) : undefined;
+      return hit ? String(hit.value ?? '') : undefined;
+    };
+    const scriptTask = active.find((t) => t.status === 'PENDING' && (t.payload as any)?.source === 'script');
 
-    if (existingPending === 0) {
+    if (isCurrent) {
+      // Valor já está no equipamento: se a tarefa pendente dos scripts ia mudar, retira.
+      if (scriptTask && valueIn(scriptTask.payload) !== undefined) await this.removeFromScriptTask(scriptTask, path);
+      return { status: 'unchanged' };
+    }
+    // Algum comando ativo já vai aplicar este mesmo valor?
+    if (active.some((t) => { const v = valueIn(t.payload); return v !== undefined && sameValue(v, desired); })) {
+      return { status: 'unchanged' };
+    }
+
+    if (scriptTask) {
+      const params: { name: string; value: string }[] = (((scriptTask.payload as any).params || []) as any[]).filter((p) => p.name !== path);
+      params.push({ name: path, value: desired });
+      await this.prisma.task.update({ where: { id: scriptTask.id }, data: { payload: { params, source: 'script' } } });
+    } else {
       await this.prisma.task.create({
-        data: {
-          deviceId,
-          type: 'SetParameterValues',
-          status: 'PENDING',
-          payload: {
-            params: [{ name: path, value: String(value) }],
-          },
-          tenantId,
-        },
+        data: { deviceId, type: 'SetParameterValues', status: 'PENDING', payload: { params: [{ name: path, value: desired }], source: 'script' }, tenantId },
       });
     }
+    return { status: 'queued' };
   }
 
-  private async setDeviceTag(deviceId: string, tag: string, add: boolean) {
-    const device = await this.prisma.device.findUnique({ where: { id: deviceId } });
-    if (!device) return;
-
-    const currentTags = device.tags || [];
-    let newTags: string[];
-    if (add) {
-      if (!currentTags.includes(tag)) newTags = [...currentTags, tag];
-      else newTags = currentTags;
+  private async removeFromScriptTask(task: { id: string; payload: any }, path: string) {
+    const params = ((task.payload?.params || []) as any[]).filter((p) => p.name !== path);
+    if (params.length) {
+      await this.prisma.task.update({ where: { id: task.id }, data: { payload: { params, source: 'script' } } });
     } else {
-      newTags = currentTags.filter(t => t !== tag);
+      await this.prisma.task.update({ where: { id: task.id }, data: { status: 'CANCELLED', error: 'Sem alterações: valores já aplicados' } });
     }
-
-    await this.prisma.device.update({
-      where: { id: deviceId },
-      data: { tags: newTags },
-    });
   }
+
+  /** Bloqueia o que tiraria o equipamento deste ACS ou trocaria a credencial dele. */
+  private guardProtected(path: string, value: any, acsUrl?: string | null): string | null {
+    if (/\.ManagementServer\.(Username|Password)$/.test(path)) {
+      return 'Bloqueado: credencial TR-069 é gerenciada em Configurações → Credenciais TR-069';
+    }
+    if (/\.ManagementServer\.URL$/.test(path)) {
+      const ours = acsUrl || process.env.ACS_PUBLIC_URL || '';
+      const host = (u: string) => { try { return new URL(u).host.toLowerCase(); } catch { return ''; } };
+      const target = host(String(value));
+      if (!ours || !target || target !== host(ours)) {
+        return `Bloqueado: URL do ACS diferente deste servidor (${target || value})`;
+      }
+    }
+    return null;
+  }
+
+  /** Altera tag só quando necessário; retorna true se mudou. */
+  private async setDeviceTag(deviceId: string, tag: string, add: boolean): Promise<boolean> {
+    const device = await this.prisma.device.findUnique({ where: { id: deviceId }, select: { tags: true } });
+    if (!device || !tag) return false;
+    const has = (device.tags || []).includes(tag);
+    if (has === add) return false;
+    const tags = add ? [...device.tags, tag] : device.tags.filter((t) => t !== tag);
+    await this.prisma.device.update({ where: { id: deviceId }, data: { tags } });
+    return true;
+  }
+}
+
+const READ_FRESH_MS = 60 * 60_000;
+
+/** Compara valores TR-069 tolerando 1/true, 0/false e espaços. */
+export function sameValue(a: string, b: string, caseInsensitive = false): boolean {
+  const norm = (v: string) => {
+    const s = String(v ?? '').trim();
+    const l = s.toLowerCase();
+    if (l === 'true' || l === '1') return 'true';
+    if (l === 'false' || l === '0') return 'false';
+    return caseInsensitive ? l : s;
+  };
+  return norm(a) === norm(b);
 }

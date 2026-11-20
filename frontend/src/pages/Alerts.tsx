@@ -1,78 +1,135 @@
-import { useState, useEffect } from 'react';
-import api from '../lib/api';
-import { Bell, CheckCircle, AlertTriangle, WifiOff, AlertCircle } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { Bell, CheckCircle2, AlertTriangle, WifiOff, AlertCircle, RotateCcw, HardDrive } from 'lucide-react';
+import api, { apiErrorMessage } from '../lib/api';
+import { Button, Card, EmptyState, PageHeader, Pill, Spinner } from '../components/ui';
+import { toast } from '../stores/uiStore';
+import { useAuthStore } from '../stores/authStore';
+import { dateTime, number, relativeTime } from '../lib/format';
 
-const alertIcons: Record<string, any> = {
-  DEVICE_OFFLINE: WifiOff,
-  OLD_FIRMWARE: AlertTriangle,
-  PROVISIONING_FAILURE: AlertCircle,
-  ACS_SESSION_LOST: WifiOff,
-  EXCESSIVE_REBOOT: AlertTriangle,
+const TYPE: Record<string, { label: string; icon: any }> = {
+  DEVICE_OFFLINE: { label: 'Equipamento offline', icon: WifiOff },
+  OLD_FIRMWARE: { label: 'Firmware desatualizado', icon: HardDrive },
+  PROVISIONING_FAILURE: { label: 'Falha de provisionamento', icon: AlertCircle },
+  ACS_SESSION_LOST: { label: 'Reconexões em excesso', icon: WifiOff },
+  EXCESSIVE_REBOOT: { label: 'Reinícios em excesso', icon: RotateCcw },
 };
 
+const SEVERITY: Record<string, { label: string; tone: 'danger' | 'warning' | 'info' }> = {
+  CRITICAL: { label: 'Crítico', tone: 'danger' },
+  WARNING: { label: 'Atenção', tone: 'warning' },
+  INFO: { label: 'Informativo', tone: 'info' },
+};
+
+const FILTERS = [
+  { value: 'false', label: 'Abertos' },
+  { value: 'true', label: 'Resolvidos' },
+  { value: '', label: 'Todos' },
+];
+
+const PAGE = 30;
+
 export default function Alerts() {
-  const [alerts, setAlerts] = useState<any[]>([]);
+  const role = useAuthStore((s) => s.user?.role);
+  const canResolve = role === 'ADMIN' || role === 'TECHNICIAN';
   const [filter, setFilter] = useState('false');
+  const [severity, setSeverity] = useState('');
+  const [alerts, setAlerts] = useState<any[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState<string | null>(null);
 
-  useEffect(() => {
-    api.get('/alerts', { params: { resolved: filter } }).then(({ data }) => setAlerts(data.data)).catch(() => {});
-  }, [filter]);
-
-  const resolveAlert = async (id: string) => {
+  const load = async (p = 1) => {
+    setLoading(p === 1);
     try {
-      await api.post(`/alerts/${id}/resolve`);
-      setAlerts(alerts.filter(a => a.id !== id));
-    } catch {}
+      const { data } = await api.get('/alerts', { params: { resolved: filter || undefined, severity: severity || undefined, page: p, limit: PAGE } });
+      setAlerts((prev) => (p === 1 ? data.data : [...prev, ...data.data]));
+      setTotal(data.total);
+      setPage(p);
+    } catch (err) {
+      toast.error(apiErrorMessage(err, 'Não foi possível carregar os alertas'));
+    }
+    setLoading(false);
+  };
+
+  useEffect(() => { load(1); }, [filter, severity]);
+
+  const resolve = async (id: string) => {
+    setBusy(id);
+    try {
+      await api.post(`/alerts/${id}/resolve`, {});
+      toast.success('Alerta marcado como resolvido');
+      if (filter === 'false') { setAlerts((a) => a.filter((x) => x.id !== id)); setTotal((t) => t - 1); }
+      else load(1);
+    } catch (err) {
+      toast.error(apiErrorMessage(err));
+    }
+    setBusy(null);
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-end justify-between">
-        <div>
-          <h1 className="text-2xl font-black text-slate-900 dark:text-white">Alerts</h1>
-          <p className="text-sm text-slate-500 mt-1">System alerts and notifications</p>
-        </div>
-        <div className="flex gap-2">
-          <button onClick={() => setFilter('false')} className={`px-4 py-2 rounded-xl text-sm font-bold transition-colors ${filter === 'false' ? 'bg-primary text-white' : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700'}`}>Active</button>
-          <button onClick={() => setFilter('true')} className={`px-4 py-2 rounded-xl text-sm font-bold transition-colors ${filter === 'true' ? 'bg-primary text-white' : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700'}`}>Resolved</button>
-          <button onClick={() => setFilter('')} className={`px-4 py-2 rounded-xl text-sm font-bold transition-colors ${filter === '' ? 'bg-primary text-white' : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700'}`}>All</button>
-        </div>
-      </div>
+    <div className="space-y-5">
+      <PageHeader title="Alertas" subtitle={`${number(total)} alerta(s)`} />
 
-      <div className="space-y-4">
-        {alerts.map((alert: any) => {
-          const Icon = alertIcons[alert.type] || Bell;
-          const severityColor = alert.severity === 'CRITICAL' ? 'text-danger border-danger bg-danger/10' :
-            alert.severity === 'WARNING' ? 'text-warning border-warning bg-warning/10' : 'text-primary border-primary bg-primary/10';
-          return (
-            <div key={alert.id} className={`flex items-start gap-4 p-4 rounded-xl border-l-4 ${severityColor} bg-white dark:bg-slate-900 shadow-sm`}>
-              <Icon size={20} className={severityColor.split(' ')[0]} />
-              <div className="flex-1">
-                <div className="flex items-center gap-2">
-                  <h4 className="font-bold text-slate-900 dark:text-white">{alert.title}</h4>
-                  <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
-                    alert.severity === 'CRITICAL' ? 'bg-danger/10 text-danger' :
-                    alert.severity === 'WARNING' ? 'bg-warning/10 text-warning' : 'bg-primary/10 text-primary'
-                  }`}>{alert.severity}</span>
-                </div>
-                {alert.message && <p className="text-sm text-slate-500 mt-1">{alert.message}</p>}
-                <div className="flex items-center gap-4 mt-2">
-                  <span className="text-xs text-slate-400">{new Date(alert.createdAt).toLocaleString()}</span>
-                  {alert.device && <span className="text-xs font-mono text-slate-400">{alert.device.serial}</span>}
-                </div>
-              </div>
-              {!alert.resolved && (
-                <button onClick={() => resolveAlert(alert.id)} className="p-2 hover:bg-success/10 rounded-lg transition-colors" title="Resolve">
-                  <CheckCircle size={18} className="text-success" />
-                </button>
-              )}
-            </div>
-          );
-        })}
-        {alerts.length === 0 && (
-          <div className="text-center py-12 text-sm text-slate-400">No alerts found</div>
+      <Card padded={false}>
+        <div className="p-4 flex flex-wrap items-center gap-3 border-b border-slate-100 dark:border-slate-800">
+          <div className="flex rounded-lg border border-slate-200 dark:border-slate-700 overflow-hidden" role="group" aria-label="Situação do alerta">
+            {FILTERS.map((f) => (
+              <button key={f.value} onClick={() => setFilter(f.value)} aria-pressed={filter === f.value}
+                className={`px-3 py-2 text-sm font-semibold ${filter === f.value ? 'bg-primary text-white' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'}`}>
+                {f.label}
+              </button>
+            ))}
+          </div>
+          <select value={severity} onChange={(e) => setSeverity(e.target.value)} aria-label="Gravidade"
+            className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm">
+            <option value="">Todas as gravidades</option>
+            {Object.entries(SEVERITY).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+          </select>
+        </div>
+
+        {loading ? <Spinner /> : alerts.length === 0 ? (
+          <EmptyState icon={filter === 'false' ? CheckCircle2 : Bell} title={filter === 'false' ? 'Nenhum alerta aberto' : 'Nenhum alerta encontrado'} />
+        ) : (
+          <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+            {alerts.map((a) => {
+              const t = TYPE[a.type] || { label: a.type, icon: AlertTriangle };
+              const sev = SEVERITY[a.severity] || SEVERITY.INFO;
+              return (
+                <li key={a.id} className="flex items-start gap-4 px-5 py-4">
+                  <div className={`w-9 h-9 shrink-0 rounded-lg flex items-center justify-center ${sev.tone === 'danger' ? 'bg-danger/10' : sev.tone === 'warning' ? 'bg-warning/10' : 'bg-primary/10'}`}>
+                    <t.icon size={18} className={sev.tone === 'danger' ? 'text-danger' : sev.tone === 'warning' ? 'text-warning' : 'text-primary'} />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-slate-900 dark:text-white">{t.label}</span>
+                      <Pill tone={sev.tone}>{sev.label}</Pill>
+                      {a.resolved && <Pill tone="success">Resolvido</Pill>}
+                    </div>
+                    {a.message && <p className="text-sm text-slate-500 mt-1 break-words">{a.message}</p>}
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-1.5 text-xs text-slate-400">
+                      <span title={dateTime(a.createdAt)}>{relativeTime(a.createdAt)}</span>
+                      {a.device?.serial && a.deviceId && (
+                        <Link to={`/devices/${a.deviceId}`} className="font-mono text-primary hover:underline">{a.device.serial}</Link>
+                      )}
+                    </div>
+                  </div>
+                  {!a.resolved && canResolve && (
+                    <Button size="sm" icon={CheckCircle2} loading={busy === a.id} onClick={() => resolve(a.id)}>Resolver</Button>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
         )}
-      </div>
+
+        {alerts.length < total && !loading && (
+          <div className="p-4 border-t border-slate-100 dark:border-slate-800 text-center">
+            <Button onClick={() => load(page + 1)}>Carregar mais ({number(total - alerts.length)} restantes)</Button>
+          </div>
+        )}
+      </Card>
     </div>
   );
 }

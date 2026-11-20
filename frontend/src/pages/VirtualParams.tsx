@@ -1,274 +1,158 @@
-import { useState, useEffect } from 'react';
-import api from '../lib/api';
-import { Plus, Trash2, Edit3, Save, X, Check, Eye } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Plus, Variable, Edit2, Trash2 } from 'lucide-react';
+import api, { apiErrorMessage } from '../lib/api';
+import { Button, Card, EmptyState, Field, Modal, PageHeader, Pill, Spinner, inputClass } from '../components/ui';
+import { confirmDialog, toast } from '../stores/uiStore';
+import { useAuthStore } from '../stores/authStore';
 
-interface VirtualParam {
-  id: string;
-  key: string;
-  value: string;
-  description: string | null;
-  enabled: boolean;
+interface Entry { id: string; key: string; value: string; description: string | null }
+interface Definition { paths: string[]; label: string; description?: string; transform?: 'first' | 'concat' | 'join'; separator?: string }
+
+const TRANSFORMS: Record<string, string> = {
+  first: 'Primeiro valor encontrado',
+  concat: 'Juntar todos os valores',
+  join: 'Juntar com separador',
+};
+
+function parse(e: Entry): Definition {
+  try { return JSON.parse(e.value); } catch { return { paths: [], label: e.key }; }
 }
 
-interface VpDefinition {
-  paths: string[];
-  label: string;
-  description?: string;
-  transform?: 'first' | 'concat' | 'join';
-  separator?: string;
-}
+function VpForm({ initial, onClose, onSaved }: { initial?: Entry; onClose: () => void; onSaved: () => void }) {
+  const def = initial ? parse(initial) : { paths: [], label: '', transform: 'first' as const };
+  const [name, setName] = useState(initial ? initial.key.replace(/^virtualparam\./, '') : '');
+  const [label, setLabel] = useState(def.label || '');
+  const [paths, setPaths] = useState(def.paths.join('\n'));
+  const [transform, setTransform] = useState(def.transform || 'first');
+  const [separator, setSeparator] = useState(def.separator || ', ');
+  const [description, setDescription] = useState(def.description || '');
+  const [saving, setSaving] = useState(false);
 
-export default function VirtualParams() {
-  const [params, setParams] = useState<VirtualParam[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [message, setMessage] = useState('');
-  const [error, setError] = useState('');
-
-  // Form state
-  const [showForm, setShowForm] = useState(false);
-  const [editId, setEditId] = useState<string | null>(null);
-  const [formName, setFormName] = useState('');
-  const [formPaths, setFormPaths] = useState('');
-  const [formLabel, setFormLabel] = useState('');
-  const [formDescription, setFormDescription] = useState('');
-  const [formTransform, setFormTransform] = useState('first');
-
-  const loadParams = async () => {
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const list = paths.split('\n').map((p) => p.trim()).filter(Boolean);
+    if (!list.length) { toast.error('Informe pelo menos um caminho de parâmetro'); return; }
+    const value = JSON.stringify({ paths: list, label: label || name, description: description || undefined, transform, ...(transform === 'join' && { separator }) }, null, 2);
+    setSaving(true);
     try {
-      const { data } = await api.get('/config?category=virtual');
-      setParams(data);
-    } catch {
-      setError('Failed to load virtual parameters');
+      if (initial) await api.patch(`/config/${initial.id}`, { value, description: description || null });
+      else await api.post('/config', { key: `virtualparam.${name.trim()}`, value, category: 'virtual', description: description || `Parâmetro virtual: ${label || name}` });
+      toast.success(initial ? 'Parâmetro virtual atualizado' : 'Parâmetro virtual criado');
+      onSaved();
+    } catch (err) {
+      toast.error(apiErrorMessage(err, 'Não foi possível salvar'));
     }
-    setLoading(false);
-  };
-
-  useEffect(() => { loadParams(); }, []);
-
-  const resetForm = () => {
-    setShowForm(false);
-    setEditId(null);
-    setFormName('');
-    setFormPaths('');
-    setFormLabel('');
-    setFormDescription('');
-    setFormTransform('first');
-    setMessage('');
-  };
-
-  const openEdit = (vp: VirtualParam) => {
-    let def: VpDefinition = { paths: [], label: '' };
-    try { def = JSON.parse(vp.value); } catch {}
-    setEditId(vp.id);
-    setFormName(vp.key.replace('virtualparam.', ''));
-    setFormPaths(def.paths.join('\n'));
-    setFormLabel(def.label || '');
-    setFormDescription(def.description || '');
-    setFormTransform(def.transform || 'first');
-    setShowForm(true);
-  };
-
-  const saveParam = async () => {
-    if (!formName.trim()) { setMessage('Name is required'); return; }
-    const paths = formPaths.split('\n').map(p => p.trim()).filter(Boolean);
-    if (paths.length === 0) { setMessage('At least one parameter path is required'); return; }
-
-    const def: VpDefinition = {
-      paths,
-      label: formLabel || formName,
-      description: formDescription || undefined,
-      transform: formTransform as any,
-    };
-
-    const key = `virtualparam.${formName.trim()}`;
-    const value = JSON.stringify(def, null, 2);
-
-    try {
-      if (editId) {
-        const existing = params.find(p => p.id === editId);
-        if (existing) {
-          await api.patch(`/config/${editId}`, { value, description: formDescription });
-        }
-        setMessage('Virtual parameter updated');
-      } else {
-        await api.post('/config', {
-          key,
-          value,
-          category: 'virtual',
-          description: formDescription || `Virtual parameter: ${formLabel || formName}`,
-        });
-        setMessage('Virtual parameter created');
-      }
-      resetForm();
-      loadParams();
-    } catch (err: any) {
-      setMessage(err.response?.data?.message || 'Failed to save');
-    }
-  };
-
-  const deleteParam = async (id: string) => {
-    if (!confirm('Delete this virtual parameter definition?')) return;
-    try {
-      await api.delete(`/config/${id}`);
-      setMessage('Virtual parameter deleted');
-      loadParams();
-    } catch {
-      setMessage('Failed to delete');
-    }
-  };
-
-  const parseDef = (vp: VirtualParam): VpDefinition => {
-    try { return JSON.parse(vp.value); } catch { return { paths: [vp.value], label: vp.key }; }
+    setSaving(false);
   };
 
   return (
-    <div className="h-full">
-      <div className="flex items-center justify-between mb-6">
-        <div>
-          <h1 className="text-2xl font-black text-slate-900 dark:text-white">Virtual Parameters</h1>
-          <p className="text-sm text-slate-500 mt-1">Definições dos parâmetros virtuais computados a partir dos dados brutos do CPE</p>
+    <Modal title={initial ? 'Editar parâmetro virtual' : 'Novo parâmetro virtual'} onClose={onClose} wide>
+      <form onSubmit={submit} className="space-y-4">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Identificador" htmlFor="vp-name" hint="Sem espaços, ex.: vWifi-2G">
+            <input id="vp-name" className={`${inputClass} font-mono`} value={name} onChange={(e) => setName(e.target.value.replace(/\s/g, ''))} required disabled={!!initial} autoFocus={!initial} />
+          </Field>
+          <Field label="Nome exibido" htmlFor="vp-label"><input id="vp-label" className={inputClass} value={label} onChange={(e) => setLabel(e.target.value)} placeholder="ex.: Wi-Fi 2,4 GHz" /></Field>
         </div>
-        {!showForm && (
-          <button onClick={() => { resetForm(); setShowForm(true); }}
-            className="flex items-center gap-2 px-4 py-2 bg-primary text-white rounded-xl text-sm font-bold hover:opacity-90 transition-opacity">
-            <Plus size={16} /> New Virtual Param
-          </button>
-        )}
-      </div>
-
-      {error && <div className="mb-4 p-3 bg-danger/10 border border-danger/20 rounded-xl text-sm text-danger font-medium">{error}</div>}
-
-      {message && (
-        <div className="mb-4 p-3 bg-slate-50 dark:bg-slate-800 rounded-xl text-sm text-slate-600 dark:text-slate-300 flex items-center justify-between">
-          <span>{message}</span>
-          <button onClick={() => setMessage('')} className="text-slate-400 hover:text-slate-600"><X size={14} /></button>
+        <Field label="Caminhos (um por linha)" htmlFor="vp-paths" hint="Coloque os caminhos dos diferentes fabricantes; o valor vem do primeiro que existir no equipamento.">
+          <textarea id="vp-paths" rows={5} className={`${inputClass} font-mono text-xs`} value={paths} onChange={(e) => setPaths(e.target.value)}
+            placeholder={'InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID\nDevice.WiFi.SSID.1.SSID'} required />
+        </Field>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Como combinar" htmlFor="vp-transform">
+            <select id="vp-transform" className={inputClass} value={transform} onChange={(e) => setTransform(e.target.value as any)}>
+              {Object.entries(TRANSFORMS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+            </select>
+          </Field>
+          {transform === 'join' && <Field label="Separador" htmlFor="vp-sep"><input id="vp-sep" className={inputClass} value={separator} onChange={(e) => setSeparator(e.target.value)} /></Field>}
         </div>
-      )}
-
-      {/* Form */}
-      {showForm && (
-        <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-6 mb-6">
-          <div className="flex items-center gap-3 mb-6">
-            <div className="w-10 h-10 bg-purple-500/10 rounded-xl flex items-center justify-center">
-              <Eye size={20} className="text-purple-500" />
-            </div>
-            <div>
-              <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                {editId ? 'Edit Virtual Parameter' : 'New Virtual Parameter'}
-              </h3>
-              <p className="text-xs text-slate-500">Define how a virtual parameter is computed from device data</p>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
-            <div>
-              <label className="block text-xs font-semibold text-slate-500 mb-1">Name</label>
-              <input type="text" value={formName} onChange={e => setFormName(e.target.value)}
-                placeholder="ex: vLoginPPPoE"
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-mono focus:ring-2 focus:ring-primary/20 outline-none" />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-500 mb-1">Label (display name)</label>
-              <input type="text" value={formLabel} onChange={e => setFormLabel(e.target.value)}
-                placeholder="ex: PPPoE Login"
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm focus:ring-2 focus:ring-primary/20 outline-none" />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-500 mb-1">Transform</label>
-              <select value={formTransform} onChange={e => setFormTransform(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm focus:ring-2 focus:ring-primary/20 outline-none">
-                <option value="first">First match (first non-empty path)</option>
-                <option value="concat">Concatenate all values</option>
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-500 mb-1">Description</label>
-              <input type="text" value={formDescription} onChange={e => setFormDescription(e.target.value)}
-                placeholder="Descrição opcional"
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm focus:ring-2 focus:ring-primary/20 outline-none" />
-            </div>
-          </div>
-
-          <div className="mb-4">
-            <label className="block text-xs font-semibold text-slate-500 mb-1">
-              Parameter Paths <span className="font-normal text-slate-400">(one per line, first match wins)</span>
-            </label>
-            <textarea value={formPaths} onChange={e => setFormPaths(e.target.value)}
-              rows={4}
-              placeholder="InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Username"
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-mono focus:ring-2 focus:ring-primary/20 outline-none" />
-          </div>
-
-          <div className="flex items-center gap-3">
-            <button onClick={saveParam}
-              className="flex items-center gap-2 px-5 py-2.5 bg-purple-500 text-white rounded-xl text-sm font-bold hover:opacity-90 transition-opacity">
-              <Save size={16} /> {editId ? 'Update' : 'Create'}
-            </button>
-            <button onClick={resetForm}
-              className="flex items-center gap-2 px-4 py-2.5 text-slate-500 rounded-xl text-sm font-bold hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors">
-              Cancel
-            </button>
-          </div>
+        <Field label="Descrição" htmlFor="vp-desc"><input id="vp-desc" className={inputClass} value={description} onChange={(e) => setDescription(e.target.value)} /></Field>
+        <div className="flex justify-end gap-2 pt-2">
+          <Button type="button" variant="ghost" onClick={onClose}>Cancelar</Button>
+          <Button type="submit" variant="primary" loading={saving}>{initial ? 'Salvar' : 'Criar'}</Button>
         </div>
-      )}
+      </form>
+    </Modal>
+  );
+}
 
-      {/* Parameters list */}
-      {loading ? (
-        <div className="text-center py-12 text-sm text-slate-400">Loading...</div>
-      ) : params.length === 0 ? (
-        <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-12 text-center">
-          <Eye size={32} className="mx-auto mb-3 text-slate-300" />
-          <p className="text-sm text-slate-500 mb-1">No virtual parameters defined</p>
-          <p className="text-xs text-slate-400">Add a new virtual parameter to define how device data is computed</p>
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {params.map(vp => {
-            const def = parseDef(vp);
-            return (
-              <div key={vp.id} className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-5 hover:shadow-md transition-shadow">
-                <div className="flex items-start justify-between mb-3">
-                  <div>
-                    <h3 className="text-base font-bold text-slate-900 dark:text-white">{def.label || vp.key}</h3>
-                    <p className="text-xs font-mono text-primary mt-0.5">{vp.key.replace('virtualparam.', '')}</p>
-                  </div>
-                  <div className="flex gap-1">
-                    <button onClick={() => openEdit(vp)}
-                      className="p-1.5 text-slate-400 hover:text-primary rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800">
-                      <Edit3 size={14} />
-                    </button>
-                    <button onClick={() => deleteParam(vp.id)}
-                      className="p-1.5 text-slate-400 hover:text-danger rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800">
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
-                </div>
+export default function VirtualParams() {
+  const isAdmin = useAuthStore((s) => s.user?.role === 'ADMIN');
+  const [rows, setRows] = useState<Entry[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [editing, setEditing] = useState<Entry | 'new' | null>(null);
 
-                <div className="space-y-1.5">
-                  <div className="text-[10px] font-semibold text-slate-400 uppercase">Paths</div>
-                  {def.paths.slice(0, 3).map((p, i) => (
-                    <div key={i} className="text-[11px] font-mono text-slate-500 bg-slate-50 dark:bg-slate-800/50 px-2 py-1 rounded truncate" title={p}>
-                      {p}
+  const load = () => {
+    setLoading(true);
+    api.get('/config', { params: { category: 'virtual' } })
+      .then(({ data }) => setRows((data || []).filter((e: Entry) => e.key.startsWith('virtualparam.'))))
+      .catch((err) => toast.error(apiErrorMessage(err, 'Não foi possível carregar')))
+      .finally(() => setLoading(false));
+  };
+  useEffect(load, []);
+
+  const remove = async (e: Entry) => {
+    if (!(await confirmDialog({ title: 'Excluir parâmetro virtual', message: `Excluir "${e.key.replace(/^virtualparam\./, '')}"?`, confirmLabel: 'Excluir', danger: true }))) return;
+    try {
+      await api.delete(`/config/${e.id}`);
+      toast.success('Parâmetro virtual excluído');
+      load();
+    } catch (err) {
+      toast.error(apiErrorMessage(err));
+    }
+  };
+
+  const restore = async () => {
+    try {
+      await api.post('/config/seed', {});
+      toast.success('Parâmetros virtuais padrão restaurados');
+      load();
+    } catch (err) {
+      toast.error(apiErrorMessage(err));
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      <PageHeader title="Parâmetros virtuais" subtitle="Um nome único para informações que cada fabricante guarda em caminhos diferentes (exibidos na visão geral do equipamento)"
+        actions={isAdmin && <Button variant="primary" icon={Plus} onClick={() => setEditing('new')}>Novo parâmetro virtual</Button>} />
+
+      <Card padded={false}>
+        {loading ? <Spinner /> : rows.length === 0 ? (
+          <EmptyState icon={Variable} title="Nenhum parâmetro virtual"
+            action={isAdmin && <Button onClick={restore}>Restaurar padrões (Wi-Fi 2,4 e 5 GHz)</Button>} />
+        ) : (
+          <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+            {rows.map((e) => {
+              const d = parse(e);
+              return (
+                <li key={e.id} className="flex flex-wrap items-start gap-3 px-5 py-4">
+                  <div className="flex-1 min-w-[240px]">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-slate-900 dark:text-white">{d.label || e.key}</span>
+                      <code className="text-xs font-mono text-slate-500">{e.key.replace(/^virtualparam\./, '')}</code>
+                      <Pill tone="neutral" dot={false}>{TRANSFORMS[d.transform || 'first']}</Pill>
                     </div>
-                  ))}
-                  {def.paths.length > 3 && (
-                    <div className="text-[10px] text-slate-400">+{def.paths.length - 3} more</div>
+                    {d.description && <p className="text-xs text-slate-500 mt-1">{d.description}</p>}
+                    <ul className="mt-1.5 space-y-0.5">
+                      {d.paths.slice(0, 4).map((p) => <li key={p} className="text-xs font-mono text-slate-600 dark:text-slate-400 break-all">• {p}</li>)}
+                      {d.paths.length > 4 && <li className="text-xs text-slate-400">+ {d.paths.length - 4} caminho(s)</li>}
+                    </ul>
+                  </div>
+                  {isAdmin && (
+                    <div className="flex gap-1">
+                      <button onClick={() => setEditing(e)} className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800" aria-label={`Editar ${e.key}`}><Edit2 size={15} /></button>
+                      <button onClick={() => remove(e)} className="p-1.5 rounded-lg text-danger hover:bg-danger/10" aria-label={`Excluir ${e.key}`}><Trash2 size={15} /></button>
+                    </div>
                   )}
-                </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </Card>
 
-                <div className="flex items-center gap-2 mt-3 pt-3 border-t border-slate-100 dark:border-slate-800">
-                  <span className="text-[10px] font-bold text-slate-400 bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">
-                    {def.transform || 'first'}
-                  </span>
-                  {vp.description && (
-                    <span className="text-[10px] text-slate-400 truncate">{vp.description}</span>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
+      {editing && <VpForm initial={editing === 'new' ? undefined : editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />}
     </div>
   );
 }

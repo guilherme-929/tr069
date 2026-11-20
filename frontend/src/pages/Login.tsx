@@ -1,14 +1,14 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../stores/authStore';
-import api from '../lib/api';
+import api, { apiErrorMessage } from '../lib/api';
 import { Router, Eye, EyeOff } from 'lucide-react';
 
 export default function Login() {
   const navigate = useNavigate();
   const login = useAuthStore((s) => s.login);
-  const [email, setEmail] = useState('admin@acs.local');
-  const [password, setPassword] = useState('admin123');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -20,9 +20,9 @@ export default function Login() {
     try {
       const { data } = await api.post('/auth/login', { email, password });
       login(data.accessToken, data.refreshToken, data.user);
-      navigate('/dashboard');
+      navigate(data.user?.mustChangePassword ? '/change-password' : '/dashboard');
     } catch (err: any) {
-      setError(err.response?.data?.message || 'Invalid credentials');
+      setError(apiErrorMessage(err, 'E-mail ou senha inválidos'));
     } finally {
       setLoading(false);
     }
@@ -40,7 +40,7 @@ export default function Login() {
               TR-069 ACS
             </h1>
             <p className="text-sm text-slate-500 mt-2">
-              Enterprise Auto Configuration Server
+              Servidor de autoconfiguração de equipamentos
             </p>
           </div>
 
@@ -48,21 +48,22 @@ export default function Login() {
             <form onSubmit={handleSubmit} className="space-y-5">
               <div>
                 <label className="block text-sm font-semibold text-slate-700 dark:text-slate-300 mb-2">
-                  Email
+                  E-mail
                 </label>
                 <input
                   type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   className="w-full px-4 py-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all"
-                  placeholder="admin@acs.local"
+                  placeholder="seu.email@empresa.com.br"
+                  autoComplete="username"
                   required
                 />
               </div>
 
               <div>
                 <label className="block text-sm font-semibold text-slate-700 dark:text-slate-300 mb-2">
-                  Password
+                  Senha
                 </label>
                 <div className="relative">
                   <input
@@ -70,13 +71,15 @@ export default function Login() {
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     className="w-full px-4 py-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all pr-10"
-                    placeholder="Enter your password"
+                    placeholder="Sua senha"
+                    autoComplete="current-password"
                     required
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword(!showPassword)}
                     className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                    aria-label={showPassword ? 'Ocultar senha' : 'Mostrar senha'}
                   >
                     {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
                   </button>
@@ -94,18 +97,10 @@ export default function Login() {
                 disabled={loading}
                 className="w-full py-3 bg-primary text-white rounded-xl font-semibold text-sm hover:opacity-90 transition-opacity disabled:opacity-50 shadow-lg shadow-primary/20"
               >
-                {loading ? 'Authenticating...' : 'Sign In'}
+                {loading ? 'Entrando...' : 'Entrar'}
               </button>
             </form>
 
-            <div className="mt-6 p-4 bg-slate-50 dark:bg-slate-800/50 rounded-xl">
-              <p className="text-xs font-semibold text-slate-500 uppercase mb-2">Demo Credentials</p>
-              <div className="space-y-1 text-xs text-slate-600 dark:text-slate-400">
-                <p><span className="font-mono font-bold">admin@acs.local</span> / admin123</p>
-                <p><span className="font-mono font-bold">tecnico@acs.local</span> / tech123</p>
-                <p><span className="font-mono font-bold">operador@acs.local</span> / oper123</p>
-              </div>
-            </div>
           </div>
         </div>
       </div>
@@ -118,11 +113,11 @@ export default function Login() {
             </h2>
             <ul className="space-y-3">
               {[
-                'Massive CPE Management',
-                'Auto Provisioning',
-                'Firmware Updates',
-                'Real-time Monitoring',
-                'Multi-tenant Support',
+                'Gestão de CPEs em massa',
+                'Provisionamento automático',
+                'Atualização de firmware',
+                'Monitoramento em tempo real',
+                'Controle de acesso por perfil',
               ].map((feature, i) => (
                 <li key={i} className="flex items-center gap-3 text-sm text-slate-600 dark:text-slate-400">
                   <span className="w-1.5 h-1.5 bg-primary rounded-full"></span>

@@ -1,69 +1,134 @@
-import { useState, useEffect } from 'react';
-import api from '../lib/api';
-import { Search, Download, Terminal } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Search, Download, ScrollText } from 'lucide-react';
+import api, { apiErrorMessage } from '../lib/api';
+import { Button, Card, EmptyState, PageHeader, Pill, Spinner } from '../components/ui';
+import { toast } from '../stores/uiStore';
+import { dateTime, number } from '../lib/format';
+import type { Tone } from '../lib/format';
+
+/** Ações registradas no log de auditoria, com rótulo e cor. */
+const ACTIONS: Record<string, { label: string; tone: Tone }> = {
+  LOGIN: { label: 'Login', tone: 'success' },
+  LOGIN_FAILED: { label: 'Login recusado', tone: 'danger' },
+  PASSWORD_CHANGED: { label: 'Senha alterada', tone: 'info' },
+  USER_CREATED: { label: 'Usuário criado', tone: 'info' },
+  USER_UPDATED: { label: 'Usuário alterado', tone: 'info' },
+  USER_PASSWORD_RESET: { label: 'Senha redefinida', tone: 'warning' },
+  USER_SESSIONS_REVOKED: { label: 'Sessões encerradas', tone: 'warning' },
+  SESSIONS_REVOKED: { label: 'Todas as sessões encerradas', tone: 'warning' },
+  ACS_CREDENTIALS_CHANGED: { label: 'Credencial TR-069 alterada', tone: 'warning' },
+  TASK_CANCELLED: { label: 'Comando cancelado', tone: 'neutral' },
+  CMD_SEND: { label: 'Comando enviado', tone: 'info' },
+  SCRIPT_EXECUTION: { label: 'Script executado', tone: 'neutral' },
+  INFORM: { label: 'Inform', tone: 'neutral' },
+  BOOT: { label: 'Boot', tone: 'neutral' },
+  TRANSFER_COMPLETE: { label: 'Transferência', tone: 'info' },
+  DISCOVERY: { label: 'Descoberta', tone: 'neutral' },
+};
+
+const GROUPS = [
+  { label: 'Segurança', actions: ['LOGIN', 'LOGIN_FAILED', 'PASSWORD_CHANGED', 'USER_CREATED', 'USER_UPDATED', 'USER_PASSWORD_RESET', 'USER_SESSIONS_REVOKED', 'SESSIONS_REVOKED', 'ACS_CREDENTIALS_CHANGED'] },
+  { label: 'Equipamentos', actions: ['INFORM', 'BOOT', 'CMD_SEND', 'TASK_CANCELLED', 'SCRIPT_EXECUTION', 'TRANSFER_COMPLETE', 'DISCOVERY'] },
+];
+
+const PAGE = 50;
+
+function csvCell(v: unknown) {
+  const s = String(v ?? '');
+  return /[",;\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
 
 export default function Logs() {
   const [logs, setLogs] = useState<any[]>([]);
-  const [filter, setFilter] = useState('');
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [loading, setLoading] = useState(true);
+  const [input, setInput] = useState('');
+  const [search, setSearch] = useState('');
+  const [action, setAction] = useState('');
 
+  // Busca com atraso para não consultar a cada tecla
   useEffect(() => {
-    api.get('/logs', { params: { search: filter } }).then(({ data }) => setLogs(data.data)).catch(() => {});
-  }, [filter]);
+    const t = setTimeout(() => setSearch(input.trim()), 400);
+    return () => clearTimeout(t);
+  }, [input]);
+
+  const load = async (p = 1) => {
+    setLoading(p === 1);
+    try {
+      const { data } = await api.get('/logs', { params: { search: search || undefined, action: action || undefined, page: p, limit: PAGE } });
+      setLogs((prev) => (p === 1 ? data.data : [...prev, ...data.data]));
+      setTotal(data.total ?? data.data.length);
+      setPage(p);
+    } catch (err) {
+      toast.error(apiErrorMessage(err, 'Não foi possível carregar os logs'));
+    }
+    setLoading(false);
+  };
+
+  useEffect(() => { load(1); }, [search, action]);
+
+  const exportCsv = () => {
+    const header = ['data', 'acao', 'detalhe', 'usuario'];
+    const lines = logs.map((l) => [dateTime(l.createdAt), l.action, typeof l.detail === 'string' ? l.detail : JSON.stringify(l.detail), l.user?.name || ''].map(csvCell).join(';'));
+    const blob = new Blob(['﻿' + [header.join(';'), ...lines].join('\n')], { type: 'text/csv;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `auditoria-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  };
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-end justify-between">
-        <div>
-          <h1 className="text-2xl font-black text-slate-900 dark:text-white">Logs & Events</h1>
-          <p className="text-sm text-slate-500 mt-1">Complete system audit trail</p>
-        </div>
-        <button className="flex items-center gap-2 px-4 py-2 border border-slate-200 dark:border-slate-700 rounded-xl text-sm font-bold hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors">
-          <Download size={18} /> Export
-        </button>
-      </div>
+    <div className="space-y-5">
+      <PageHeader title="Logs de auditoria" subtitle="Quem fez o quê, e quando"
+        actions={<Button icon={Download} onClick={exportCsv} disabled={!logs.length}>Exportar CSV ({number(logs.length)})</Button>} />
 
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-sm overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center gap-4">
-          <div className="relative flex-1 max-w-md">
+      <Card padded={false}>
+        <div className="p-4 flex flex-wrap items-center gap-3 border-b border-slate-100 dark:border-slate-800">
+          <div className="relative flex-1 min-w-[220px]">
             <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input
-              type="text"
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-              className="w-full pl-10 pr-4 py-2 bg-slate-50 dark:bg-slate-800 border-none rounded-lg text-sm focus:ring-2 focus:ring-primary/20"
-              placeholder="Search logs..."
-            />
+            <input type="search" value={input} onChange={(e) => setInput(e.target.value)} placeholder="Buscar no detalhe (serial, e-mail...)"
+              aria-label="Buscar nos logs"
+              className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm focus:ring-2 focus:ring-primary/20 outline-none" />
           </div>
-          <select className="bg-slate-50 dark:bg-slate-800 border-none rounded-lg text-sm px-3 py-2 focus:ring-2 focus:ring-primary/20">
-            <option>All Actions</option>
-            <option>LOGIN</option>
-            <option>REBOOT</option>
-            <option>PROVISION</option>
-            <option>FIRMWARE</option>
+          <select value={action} onChange={(e) => setAction(e.target.value)} aria-label="Tipo de ação"
+            className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm">
+            <option value="">Todas as ações</option>
+            {GROUPS.map((g) => (
+              <optgroup key={g.label} label={g.label}>
+                {g.actions.map((a) => <option key={a} value={a}>{ACTIONS[a].label}</option>)}
+              </optgroup>
+            ))}
           </select>
         </div>
-        <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-[600px] overflow-y-auto">
-          {logs.map((log: any) => (
-            <div key={log.id} className="px-6 py-3 flex items-start gap-4 hover:bg-slate-50 dark:hover:bg-slate-800/50">
-              <Terminal size={16} className="mt-0.5 text-slate-400" />
-              <div className="flex-1">
-                <div className="flex items-center gap-2">
-                  <span className={`text-[11px] font-bold px-1.5 py-0.5 rounded ${
-                    log.action === 'ERROR' ? 'bg-danger/10 text-danger' :
-                    log.action === 'LOGIN' ? 'bg-success/10 text-success' : 'bg-primary/10 text-primary'
-                  }`}>{log.action}</span>
-                  <span className="text-xs text-slate-400">{new Date(log.createdAt).toLocaleString()}</span>
-                </div>
-                <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">{typeof log.detail === 'string' ? log.detail : JSON.stringify(log.detail)}</p>
-                {log.user && <p className="text-[10px] text-slate-400 mt-0.5">by {log.user.name}</p>}
-              </div>
-            </div>
-          ))}
-          {logs.length === 0 && (
-            <div className="px-6 py-12 text-center text-sm text-slate-400">No logs found</div>
-          )}
-        </div>
-      </div>
+
+        {loading ? <Spinner /> : logs.length === 0 ? (
+          <EmptyState icon={ScrollText} title="Nenhum registro encontrado" />
+        ) : (
+          <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+            {logs.map((l) => {
+              const a = ACTIONS[l.action] || { label: l.action, tone: 'neutral' as Tone };
+              return (
+                <li key={l.id} className="px-5 py-3 flex flex-col sm:flex-row sm:items-start gap-1 sm:gap-4">
+                  <span className="text-xs text-slate-400 whitespace-nowrap sm:w-32 shrink-0 tabular-nums">{dateTime(l.createdAt)}</span>
+                  <span className="sm:w-48 shrink-0"><Pill tone={a.tone}>{a.label}</Pill></span>
+                  <div className="flex-1 min-w-0">
+                    <p className="text-sm text-slate-700 dark:text-slate-300 break-words">{typeof l.detail === 'string' ? l.detail : JSON.stringify(l.detail)}</p>
+                    {l.user?.name && <p className="text-xs text-slate-400 mt-0.5">por {l.user.name}</p>}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+
+        {logs.length < total && !loading && (
+          <div className="p-4 border-t border-slate-100 dark:border-slate-800 text-center">
+            <Button onClick={() => load(page + 1)}>Carregar mais</Button>
+          </div>
+        )}
+      </Card>
     </div>
   );
 }

@@ -1,14 +1,13 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
 import { PrismaService } from '../common/prisma.service';
+import { pick, pageParams } from '../common/pick';
 
 @Injectable()
 export class ModelsService {
   constructor(private prisma: PrismaService) {}
 
   async findAll(tenantId: string, query: { page?: number; limit?: number; search?: string }) {
-    const page = parseInt(query.page as any, 10) || 1;
-    const limit = parseInt(query.limit as any, 10) || 20;
-    const skip = (page - 1) * limit;
+    const { page, limit, skip } = pageParams(query);
     const where: any = { tenantId };
     if (query.search) {
       where.OR = [
@@ -19,7 +18,10 @@ export class ModelsService {
     const [data, total] = await Promise.all([
       this.prisma.deviceModel.findMany({
         where, skip, take: limit, orderBy: { createdAt: 'desc' },
-        include: { _count: { select: { devices: true, firmwares: true } } },
+        include: {
+          _count: { select: { devices: true, firmwares: true } },
+          firmwares: { where: { status: 'LATEST' }, orderBy: { createdAt: 'desc' }, take: 1, select: { id: true, version: true } },
+        },
       }),
       this.prisma.deviceModel.count({ where }),
     ]);
@@ -39,21 +41,28 @@ export class ModelsService {
   }
 
   async create(data: any, tenantId: string) {
-    return this.prisma.deviceModel.create({
-      data: { ...data, tenantId },
-    });
+    return this.prisma.deviceModel.create({ data: { ...this.clean(data, true), tenantId } as any });
   }
 
-  async update(id: string, data: any) {
-    const model = await this.prisma.deviceModel.findUnique({ where: { id } });
+  async update(id: string, data: any, tenantId?: string) {
+    const model = await this.prisma.deviceModel.findFirst({ where: { id, ...(tenantId && { tenantId }) } });
     if (!model) throw new NotFoundException('Model not found');
-    return this.prisma.deviceModel.update({ where: { id }, data });
+    return this.prisma.deviceModel.update({ where: { id }, data: this.clean(data, false) as any });
   }
 
-  async remove(id: string) {
-    const model = await this.prisma.deviceModel.findUnique({ where: { id } });
+  async remove(id: string, tenantId?: string) {
+    const model = await this.prisma.deviceModel.findFirst({ where: { id, ...(tenantId && { tenantId }) } });
     if (!model) throw new NotFoundException('Model not found');
+    const n = await this.prisma.deviceModel.findUnique({ where: { id }, include: { _count: { select: { devices: true, firmwares: true } } } }) as any;
+    if ((n._count.devices + (n._count as any).firmwares || 0) > 0) throw new ConflictException('Modelo possui equipamentos ou firmwares vinculados e não pode ser excluído.');
     await this.prisma.deviceModel.delete({ where: { id } });
     return { message: 'Model removed' };
+  }
+
+  /** Só campos editáveis pelo usuário. */
+  private clean(data: any, creating: boolean): Record<string, any> {
+    const out: Record<string, any> = pick(data, ['manufacturer', 'name', 'hwVersion', 'dataModel', 'description', 'defaultParameters', 'defaultAcsUrl', 'provisioningScript']);
+    if (creating && (!out.manufacturer || !out.name)) throw new BadRequestException('Informe fabricante e nome do modelo');
+    return out;
   }
 }

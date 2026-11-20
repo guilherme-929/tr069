@@ -32,6 +32,8 @@ ENV NODE_OPTIONS="--max-old-space-size=512"
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 CMD wget -q --spider http://127.0.0.1:3000/api/docs || exit 1
 
+RUN mkdir -p /app/data && chmod 700 /app/data
+
 COPY entrypoint.sh ./
 RUN chmod +x entrypoint.sh
 
