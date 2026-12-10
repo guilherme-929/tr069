@@ -28,3 +28,6 @@ temp_deploy_key
 temp_deploy_key.pub
 # Material de referência de terceiros — nunca versionar/distribuir
 work/
+
+# Vídeos de referência (não versionar)
+*.mp4

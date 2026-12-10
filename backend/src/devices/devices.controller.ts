@@ -1,4 +1,4 @@
-import { Controller, Get, Param, Patch, Delete, Query, Body, UseGuards, Post } from '@nestjs/common';
+import { Controller, Get, Param, Patch, Delete, Query, Body, UseGuards, Post, Put } from '@nestjs/common';
 import { ApiTags, ApiBearerAuth } from '@nestjs/swagger';
 import { DevicesService } from './devices.service';
 import { HomologationService } from '../models/homologation.service';
@@ -45,6 +45,16 @@ export class DevicesController {
   @Patch(':id')
   update(@Param('id') id: string, @Query() data: any) {
     return this.devicesService.update(id, data);
+  }
+
+  @Roles(Role.ADMIN, Role.TECHNICIAN)
+  @Put(':id/client')
+  linkClient(
+    @Param('id') id: string,
+    @CurrentUser('tenantId') tenantId: string,
+    @Body() body: { clientId?: string | null },
+  ) {
+    return this.devicesService.linkClient(id, tenantId, body?.clientId || null);
   }
 
   @Roles(Role.ADMIN, Role.TECHNICIAN)

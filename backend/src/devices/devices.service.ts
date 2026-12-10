@@ -3,6 +3,7 @@ import { PrismaService } from '../common/prisma.service';
 import { CwmpService } from '../acs/cwmp.service';
 import { GenieacsBridgeService } from '../acs/genieacs/genieacs-bridge.service';
 import { ConfigService } from '../system-config/config.service';
+import { autoValue, buildProfile, ModelProfile } from '../models/model-profile';
 
 export interface VpDefinition {
   paths: string[];
@@ -33,6 +34,9 @@ export class DevicesService {
       modelId?: string;
       clientId?: string;
       firmware?: string;
+      modelName?: string;
+      signal?: string;
+      sort?: string;
     },
   ) {
     const page = parseInt(query.page as any, 10) || 1;
@@ -43,30 +47,51 @@ export class DevicesService {
 
     if (query.status) where.status = query.status;
     if (query.modelId) where.modelId = query.modelId;
+    if (query.modelName) where.modelName = query.modelName;
     if (query.clientId) where.clientId = query.clientId;
-    if (query.search) {
+    // Sinal óptico ruim agora: RX abaixo de -27 dBm num CPE online
+    if (query.signal === 'bad') {
+      where.status = 'ONLINE';
+      where.rxPower = { lt: -27 };
+    }
+    const search = String(query.search || '').trim();
+    if (search) {
+      const like = { contains: search, mode: 'insensitive' };
       where.OR = [
-        { serial: { contains: query.search, mode: 'insensitive' } },
-        { mac: { contains: query.search, mode: 'insensitive' } },
-        { modelName: { contains: query.search, mode: 'insensitive' } },
+        { serial: like },
+        { mac: like },
+        { modelName: like },
+        { pppoeLogin: like },
+        { wanIp: { contains: search } },
+        { ipAddress: { contains: search } },
+        { client: { name: like } },
+        { client: { code: like } },
+        { snapshot: { path: ['ssid24'], string_contains: search } },
+        { snapshot: { path: ['ssid5'], string_contains: search } },
       ];
     }
+
+    const orderBy: any[] = query.sort === 'login'
+      ? [{ pppoeLogin: { sort: 'asc', nulls: 'last' } }, { serial: 'asc' }]
+      : query.sort === 'signal'
+        ? [{ rxPower: { sort: 'asc', nulls: 'last' } }]
+        : [{ lastContact: { sort: 'desc', nulls: 'last' } }];
 
     const [data, total] = await Promise.all([
       this.prisma.device.findMany({
         where,
         skip,
         take: limit,
-        orderBy: { lastContact: { sort: 'desc', nulls: 'last' } },
+        orderBy,
         // Lista: só campos de resumo. A árvore de parâmetros (milhares de
         // valores por CPE) fica para GET /devices/:id.
         select: {
           id: true, serial: true, mac: true, manufacturer: true, modelName: true,
           firmwareVersion: true, hardwareVersion: true, status: true, ipAddress: true, wanIp: true,
           uptime: true, lastInform: true, lastContact: true, tags: true, modelId: true, clientId: true,
-          createdAt: true,
+          createdAt: true, snapshot: true, rxPower: true, pppoeLogin: true,
           model: { select: { id: true, name: true, manufacturer: true } },
-          client: { select: { id: true, name: true } },
+          client: { select: { id: true, name: true, code: true } },
           alerts: { where: { resolved: false }, select: { id: true, severity: true, title: true }, take: 1 },
           _count: { select: { tasks: { where: { status: { in: ['PENDING', 'IN_PROGRESS'] } } } } },
         },
@@ -91,7 +116,27 @@ export class DevicesService {
       },
     });
     if (!device) throw new NotFoundException('Device not found');
-    return device;
+    // Sem vínculo: sugere o cliente cadastrado com o mesmo login PPPoE
+    let clientMatch = null;
+    if (!device.client && device.pppoeLogin) {
+      clientMatch = await this.prisma.client.findFirst({ where: { tenantId: device.tenantId, pppoeLogin: device.pppoeLogin } });
+    }
+    return { ...device, clientMatch };
+  }
+
+  /** Vincula (ou desvincula, com null) o equipamento a um cliente do mesmo tenant. */
+  async linkClient(id: string, tenantId: string, clientId: string | null) {
+    const device = await this.prisma.device.findFirst({ where: { id, tenantId }, select: { id: true } });
+    if (!device) throw new NotFoundException('Device not found');
+    if (clientId) {
+      const client = await this.prisma.client.findFirst({ where: { id: clientId, tenantId }, select: { id: true } });
+      if (!client) throw new NotFoundException('Client not found');
+    }
+    return this.prisma.device.update({
+      where: { id },
+      data: { clientId: clientId || null },
+      select: { id: true, client: true },
+    });
   }
 
   async update(id: string, data: any) {
@@ -175,12 +220,15 @@ export class DevicesService {
     defs: Map<string, VpDefinition>,
   ): Promise<Record<string, string>> {
     const result: Record<string, string> = {};
+    // "auto:<fonte>" usa o perfil detectado do equipamento (calculado uma vez).
+    let profile: ModelProfile | null = null;
+    const auto = (key: string) => autoValue(profile ??= buildProfile(params), params, key);
 
     for (const [name, def] of defs) {
       const values: string[] = [];
 
-      for (const path of def.paths) {
-        const found = params[path];
+      for (const path of def.paths || []) {
+        const found = path.startsWith('auto:') ? auto(path.slice(5)) : params[path];
         if (found !== undefined && found !== '') {
           values.push(found);
         }

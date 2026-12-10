@@ -80,6 +80,7 @@ export class ConfigService {
       // for compatibility across vendors (ZTE, TP-Link, Huawei, etc.)
       { key: 'virtualparam.vWifi-2G', value: JSON.stringify({
         paths: [
+          'auto:wifi24Ssid',
           'InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID',
           'Device.WiFi.SSID.1.SSID',
         ],
@@ -90,6 +91,7 @@ export class ConfigService {
 
       { key: 'virtualparam.vWifi-5G', value: JSON.stringify({
         paths: [
+          'auto:wifi5Ssid',
           'InternetGatewayDevice.LANDevice.1.WLANConfiguration.5.SSID',
           'InternetGatewayDevice.LANDevice.1.WLANConfiguration.2.SSID',
           'Device.WiFi.SSID.3.SSID',

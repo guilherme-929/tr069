@@ -149,6 +149,23 @@ export class GenieacsNbiClient {
     if (!res.ok && res.status !== 404) throw new NbiError(`Falha ao remover fault ${id}: ${res.status}`, res.status);
   }
 
+  // ------------------------------------------------------ provisions/presets
+
+  async putProvision(name: string, script: string): Promise<void> {
+    const res = await this.request('PUT', `/provisions/${encodeURIComponent(name)}`, Buffer.from(script, 'utf8'), { 'Content-Type': 'text/plain' });
+    if (!res.ok) throw new NbiError(`Falha ao gravar provision ${name}: ${res.status} ${(await res.text()).slice(0, 200)}`, res.status);
+  }
+
+  async getProvisionScript(name: string): Promise<string | null> {
+    const rows = await this.json<any[]>('GET', '/provisions/' + GenieacsNbiClient.qs({ query: { _id: name } }));
+    return rows[0]?.script ?? null;
+  }
+
+  async putPreset(name: string, preset: Record<string, unknown>): Promise<void> {
+    const res = await this.request('PUT', `/presets/${encodeURIComponent(name)}`, preset);
+    if (!res.ok) throw new NbiError(`Falha ao gravar preset ${name}: ${res.status} ${(await res.text()).slice(0, 200)}`, res.status);
+  }
+
   // ------------------------------------------------------------------ files
 
   async fileExists(name: string): Promise<boolean> {

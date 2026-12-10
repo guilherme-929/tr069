@@ -1,6 +1,7 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../common/prisma.service';
 import { HomologationStatus } from '@prisma/client';
+import { evaluateGate, firmwareList, PILOT_TAG } from './homologation-gate';
 
 @Injectable()
 export class HomologationService {
@@ -58,21 +59,38 @@ export class HomologationService {
     status: HomologationStatus,
     notes?: string,
     userId?: string,
+    firmwareVersions?: string[],
   ) {
     const model = await this.prisma.deviceModel.findUnique({ where: { id: modelId } });
     if (!model) throw new NotFoundException('DeviceModel not found');
+
+    // A aprovação vale para firmwares específicos. Sem lista explícita, usa as
+    // versões dos pilotos; sem pilotos, as versões em campo neste momento.
+    let approvedFirmwares: string[] | undefined;
+    if (status === 'APPROVED') {
+      approvedFirmwares = firmwareList(firmwareVersions);
+      if (!approvedFirmwares.length) {
+        const devs = await this.prisma.device.findMany({
+          where: { modelId, firmwareVersion: { not: null } },
+          select: { firmwareVersion: true, tags: true },
+        });
+        const pilots = devs.filter((d) => d.tags?.includes(PILOT_TAG));
+        approvedFirmwares = firmwareList((pilots.length ? pilots : devs).map((d) => d.firmwareVersion));
+      }
+    }
 
     const updated = await this.prisma.deviceModel.update({
       where: { id: modelId },
       data: {
         homologationStatus: status,
+        ...(approvedFirmwares && { approvedFirmwares }),
         homologationNotes: notes ?? undefined,
         homologatedAt: status === 'APPROVED' || status === 'REJECTED' ? new Date() : undefined,
         homologatedBy: userId,
       },
     });
 
-    this.logger.log(`Homologation status for model "${model.name}" updated to ${status}${notes ? `: ${notes}` : ''}`);
+    this.logger.log(`Homologation status for model "${model.name}" updated to ${status}${approvedFirmwares ? ` (firmwares: ${approvedFirmwares.join(', ') || 'nenhum'})` : ''}${notes ? `: ${notes}` : ''}`);
     return updated;
   }
 
@@ -97,11 +115,6 @@ export class HomologationService {
       include: { model: true },
     });
     if (!device || !device.model) return false;
-    const status = device.model.homologationStatus;
-    if (status === 'PENDING_REVIEW' || status === 'IN_TESTING') {
-      const hasHomologTag = device.tags?.includes('homolog');
-      return !hasHomologTag;
-    }
-    return false;
+    return !evaluateGate(device.model, device).allowed;
   }
 }

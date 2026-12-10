@@ -1,12 +1,13 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../common/prisma.service';
+import { ModelCatalogService } from './model-catalog.service';
 
 @Injectable()
 export class DiscoveryService {
   private readonly logger = new Logger(DiscoveryService.name);
   private cachedTenantId: string | null = null;
 
-  constructor(private prisma: PrismaService) {}
+  constructor(private prisma: PrismaService, private catalog: ModelCatalogService) {}
 
   private async resolveTenantId(): Promise<string> {
     if (this.cachedTenantId) return this.cachedTenantId;
@@ -70,32 +71,28 @@ export class DiscoveryService {
   }
 
   async autoCreateModel(deviceId: string): Promise<any> {
-    const discovery = await this.discoverDeviceModel(deviceId);
-    if (!discovery.suggestCreate) {
-      if (discovery.existingModel) {
-        return { message: 'Model already exists', model: discovery.existingModel };
-      }
-      throw new Error('Cannot create model: missing manufacturer or model name');
+    const device = await this.prisma.device.findUnique({ where: { id: deviceId } });
+    if (!device) throw new Error('Device not found');
+    const params = (device.parameters as Record<string, any>) || {};
+    const productClass = params['DeviceID.ProductClass'] || device.modelName || '';
+    const existingId = device.modelId;
+
+    // Mesma regra do Inform: fabricante + ProductClass; nunca copia a árvore de
+    // parâmetros para defaultParameters (isso seria reaplicado em todo provisionamento).
+    const model = await this.catalog.resolveForDevice({
+      tenantId: device.tenantId,
+      manufacturer: device.manufacturer || '',
+      productClass,
+      serial: device.serial,
+      parameters: params,
+    });
+    if (!model) throw new Error('Cannot create model: missing manufacturer or model name');
+
+    if (model.id !== existingId) {
+      await this.prisma.device.update({ where: { id: deviceId }, data: { modelId: model.id } });
     }
-
-    const model = await this.prisma.deviceModel.create({
-      data: {
-        manufacturer: discovery.manufacturer,
-        name: discovery.modelName,
-        hwVersion: discovery.hardwareVersion || undefined,
-        dataModel: this.detectDataModel(discovery.parameters),
-        description: `Auto-discovered from device ${discovery.serialNumber}`,
-        defaultParameters: discovery.parameters as any,
-        tenantId: await this.resolveTenantId(),
-      },
-    });
-
-    await this.prisma.device.update({
-      where: { id: deviceId },
-      data: { modelId: model.id },
-    });
-
-    return { message: 'Model auto-created', model };
+    await this.catalog.refreshProfile(model.id);
+    return { message: model.id === existingId ? 'Model already exists' : 'Model linked', model };
   }
 
   private inferType(value: string): string {

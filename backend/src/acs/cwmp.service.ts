@@ -1,4 +1,7 @@
-import { Injectable, Logger, Inject, forwardRef } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, Inject, forwardRef } from '@nestjs/common';
+import { ModelCatalogService } from '../models/model-catalog.service';
+import { evaluateGate, isFirmwareApproved } from '../models/homologation-gate';
+import { guardWrites, remapAccessPoint, validateSsid, validateWifiPassword, wifiNetworkForInstance } from './write-guard';
 import { PrismaService } from '../common/prisma.service';
 import { WebsocketGateway } from '../websocket/websocket.gateway';
 import { XMLBuilder, XMLParser } from 'fast-xml-parser';
@@ -31,6 +34,7 @@ export class CwmpService {
     private scriptsService: ScriptsService,
     private configService: ConfigService,
     @Inject(forwardRef(() => DevicesService)) private devicesService: DevicesService,
+    private modelCatalog: ModelCatalogService,
   ) {}
 
   private async resolveTenantId(): Promise<string> {
@@ -391,12 +395,30 @@ export class CwmpService {
     }
 
     if (device) {
-      // Associate model if device doesn't have one yet
-      if (!device.modelId && manufacturer && modelName) {
-        const model = await this.prisma.deviceModel.findFirst({
-          where: { manufacturer, name: modelName },
-        });
-        if (model) device.modelId = model.id;
+      // Modelo = fabricante + ProductClass. Revalida a cada Inform: corrige
+      // vínculos antigos feitos por "qualquer modelo do mesmo fabricante".
+      const resolved = await this.modelCatalog.resolveForDevice({
+        tenantId: device.tenantId, manufacturer, productClass: modelName, oui, serial, parameters: paramMap,
+      });
+      if (resolved && resolved.id !== device.modelId) {
+        if (device.modelId) this.logger.log(`[MODEL] ${serial}: modelo corrigido para ${resolved.manufacturer} ${resolved.name}`);
+        device.modelId = resolved.id;
+      }
+
+      // Firmware mudou (atualização do fabricante, troca de equipamento): registra
+      // e avisa quando a versão nova não está entre as homologadas do modelo.
+      if (firmwareVersion && device.firmwareVersion && firmwareVersion !== device.firmwareVersion) {
+        const approved = resolved ? isFirmwareApproved(resolved, firmwareVersion) : null;
+        this.logger.warn(`[FIRMWARE] ${serial}: ${device.firmwareVersion} → ${firmwareVersion}${approved === false ? ' (não homologado — provisionamento automático suspenso até validação)' : ''}`);
+        await this.prisma.event.create({
+          data: {
+            deviceId: device.id,
+            code: 'FIRMWARE_CHANGED',
+            message: `Firmware alterado de ${device.firmwareVersion} para ${firmwareVersion}${approved === false ? ' — versão não homologada' : ''}`,
+            data: { from: device.firmwareVersion, to: firmwareVersion, approved },
+            tenantId: device.tenantId,
+          },
+        }).catch((e) => this.logger.warn(`[FIRMWARE] evento não registrado: ${e?.message}`));
       }
 
       const prevParams = (device.parameters as Record<string, any>) || {};
@@ -434,21 +456,13 @@ export class CwmpService {
         },
       });
     } else {
-      let modelId: string | undefined;
-      if (manufacturer && modelName) {
-        const model = await this.prisma.deviceModel.findFirst({
-          where: { manufacturer, name: modelName },
-        });
-        if (model) {
-          modelId = model.id;
-        } else {
-          const fallback = await this.prisma.deviceModel.findFirst({
-            where: { manufacturer },
-            orderBy: { createdAt: 'desc' },
-          });
-          if (fallback) modelId = fallback.id;
-        }
-      }
+      const tenantId = await this.resolveTenantId();
+      // Sem fallback para "outro modelo do mesmo fabricante": modelo desconhecido
+      // vira um cadastro novo aguardando homologação, com o nome real.
+      const resolved = await this.modelCatalog.resolveForDevice({
+        tenantId, manufacturer, productClass: modelName, oui, serial, parameters: paramMap,
+      });
+      const modelId = resolved?.id;
 
       device = await this.prisma.device.create({
           data: {
@@ -466,7 +480,7 @@ export class CwmpService {
             lastInform: new Date(),
             lastContact: new Date(),
             parameters: paramMap as any,
-            tenantId: await this.resolveTenantId(),
+            tenantId,
           },
       });
     }
@@ -541,12 +555,10 @@ export class CwmpService {
     let homologationBlocked = false;
     if (needsProvision && device.modelId) {
       const model = await this.prisma.deviceModel.findUnique({ where: { id: device.modelId } });
-      if (model && (model.homologationStatus === 'PENDING_REVIEW' || model.homologationStatus === 'IN_TESTING')) {
-        const hasHomologTag = device.tags?.includes('homolog');
-        if (!hasHomologTag) {
-          homologationBlocked = true;
-          this.logger.warn(`[HOMOLOG] Blocked auto-provision for ${serial} — model "${model.name}" status=${model.homologationStatus}`);
-        }
+      const gate = evaluateGate(model, device);
+      if (!gate.allowed) {
+        homologationBlocked = true;
+        this.logger.warn(`[HOMOLOG] Blocked auto-provision for ${serial} — ${gate.reason}`);
       }
     }
 
@@ -606,15 +618,36 @@ export class CwmpService {
         ),
       };
 
+      // A URL do ACS nunca vem dos defaults do modelo. Se o CPE já está falando
+      // com este ACS pela URL atual, ela funciona: reescrevê-la (ex.: para o IP
+      // público com NAT) pode tirar o equipamento da gerência. Só grava quando o
+      // equipamento não tem URL, quando há override por equipamento, ou quando
+      // ACS_PROVISION_REWRITE_URL=true.
+      delete provisionParams['Device.ManagementServer.URL'];
+      delete provisionParams['InternetGatewayDevice.ManagementServer.URL'];
+      const knownParams = { ...((device.parameters as Record<string, any>) || {}), ...paramMap };
+      const rewriteUrl = (root: string) =>
+        !!device.acsPublicUrlOverride
+        || process.env.ACS_PROVISION_REWRITE_URL === 'true'
+        || !String(knownParams[`${root}.ManagementServer.URL`] || '').trim();
+
       if (isTR181 || (!deviceDataModel)) {
-        provisionParams['Device.ManagementServer.URL'] = expectedAcsUrl;
+        if (rewriteUrl('Device')) provisionParams['Device.ManagementServer.URL'] = expectedAcsUrl;
         provisionParams['Device.ManagementServer.PeriodicInformInterval'] = informInterval;
         provisionParams['Device.ManagementServer.PeriodicInformEnable'] = periodicInformEnable;
       }
       if (isTR098 || (!deviceDataModel)) {
-        provisionParams['InternetGatewayDevice.ManagementServer.URL'] = expectedAcsUrl;
+        if (rewriteUrl('InternetGatewayDevice')) provisionParams['InternetGatewayDevice.ManagementServer.URL'] = expectedAcsUrl;
         provisionParams['InternetGatewayDevice.ManagementServer.PeriodicInformInterval'] = informInterval;
         provisionParams['InternetGatewayDevice.ManagementServer.PeriodicInformEnable'] = periodicInformEnable;
+      }
+
+      {
+        const guard = guardWrites(knownParams,
+          Object.entries(provisionParams).map(([name, value]) => ({ name, value: String(value) })),
+          { mode: 'lenient' });
+        for (const name of guard.dropped) delete provisionParams[name];
+        if (guard.dropped.length) this.logger.log(`[PROVISION] ${serial}: ignorados por serem somente leitura: ${guard.dropped.join(', ')}`);
       }
 
       this.logger.log(`[PROVISION] Auto-provisioning device ${serial} (model: ${device.modelName}, dataModel: ${deviceDataModel || 'unknown'}, new: ${isNewDevice})`);
@@ -1240,6 +1273,8 @@ export class CwmpService {
     // valid 5GHz radio on many ZTE CPEs, so we must NOT clamp it to the
     // DeviceSummary "WiFi:N" value.
     const instance = Math.min(Math.max(parseInt(String(params.instance ?? 1), 10) || 1, 1), 8);
+    const inputError = validateSsid(params.ssid) || validateWifiPassword(params.password);
+    if (inputError) throw new BadRequestException(inputError);
 
     const currentParams = (device.parameters as Record<string, string>) || {};
     const hasWLAN = Object.keys(currentParams).some((k) =>
@@ -1320,6 +1355,18 @@ export class CwmpService {
       }
     }
 
+    // Validação antes de gravar: caminho certo do AccessPoint, só parâmetros
+    // que existem e são graváveis neste equipamento, e ao menos um campo de senha.
+    const network = wifiNetworkForInstance(currentParams, instance);
+    wifiParams = remapAccessPoint(wifiParams, instance, network);
+    const guard = guardWrites(currentParams, wifiParams, { optional: (n) => !/\.SSID$/.test(n) });
+    if (guard.errors.length) throw new BadRequestException(`Alteração recusada: ${guard.errors.join('; ')}`);
+    if (guard.verified && !guard.writes.some((w) => /(KeyPassphrase|PreSharedKey)$/.test(w.name))) {
+      throw new BadRequestException('Alteração recusada: nenhum campo de senha gravável foi encontrado para esta rede');
+    }
+    if (guard.dropped.length) this.logger.log(`[WIFI] ${device.serial}: ignorados (inexistentes ou somente leitura): ${guard.dropped.join(', ')}`);
+    wifiParams = guard.writes;
+
     const task = await this.prisma.task.create({
       data: {
         deviceId,
@@ -1351,7 +1398,13 @@ export class CwmpService {
       },
     });
 
-    return { task, message: 'WiFi configuration queued. Will be applied on next CPE connection.' };
+    return {
+      task,
+      message: 'WiFi configuration queued. Will be applied on next CPE connection.',
+      band: network?.band ?? null,
+      verified: guard.verified,
+      dropped: guard.dropped,
+    };
   }
 
   async handleSetWiFiEnable(
@@ -1398,6 +1451,12 @@ export class CwmpService {
         { name: `InternetGatewayDevice.LANDevice.1.WLANConfiguration.${instance}.Enable`, value },
       ];
     }
+
+    wifiParams = remapAccessPoint(wifiParams, instance, wifiNetworkForInstance(currentParams, instance));
+    const guard = guardWrites(currentParams, wifiParams, { optional: (n) => n.includes('.AccessPoint.') });
+    if (guard.errors.length) throw new BadRequestException(`Alteração recusada: ${guard.errors.join('; ')}`);
+    if (guard.dropped.length) this.logger.log(`[WIFI] ${device.serial}: ignorados (inexistentes ou somente leitura): ${guard.dropped.join(', ')}`);
+    wifiParams = guard.writes;
 
     const task = await this.prisma.task.create({
       data: {

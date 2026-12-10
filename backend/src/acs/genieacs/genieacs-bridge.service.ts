@@ -6,6 +6,8 @@ import { CwmpService } from '../cwmp.service';
 import { GenieacsNbiClient, NbiError } from './nbi.client';
 import { detectRoot, flattenDevice, informSubset } from './device-tree';
 import { UnsupportedTaskError, mapTask, rootFromParameters } from './task-mapper';
+import { METRIC_PATH_RE, buildSnapshot } from '../../metrics/cpe-snapshot';
+import { COLLECTOR_NAME, collectorIntervalMinutes, collectorPreset, collectorScript } from './collector-provision';
 
 export const isGenieacsEngine = () => (process.env.ACS_ENGINE || 'genieacs').toLowerCase() === 'genieacs';
 
@@ -19,12 +21,17 @@ const SYNC_PAGE = 200;
 const DISPATCH_SETTLE_MS = 3_000;
 /** Máximo de comandos em andamento no GenieACS por equipamento; o resto espera no banco. */
 const MAX_IN_FLIGHT_PER_DEVICE = parseInt(process.env.GENIEACS_MAX_IN_FLIGHT || '20', 10);
-/** Sincronização leve do Inform periódico: identificação, gerência e WAN. */
+/**
+ * Sincronização leve do Inform periódico: identificação, gerência, WAN (com
+ * sinal óptico e contadores) e o que alimenta o histórico (hosts, clientes Wi-Fi).
+ */
 const LIGHT_PROJECTION = [
   '_id', '_deviceId', '_lastInform', '_lastBoot', '_lastBootstrap', '_registered',
   'InternetGatewayDevice.DeviceInfo', 'Device.DeviceInfo',
   'InternetGatewayDevice.ManagementServer', 'Device.ManagementServer',
-  'InternetGatewayDevice.WANDevice.1.WANConnectionDevice', 'Device.IP.Interface', 'Device.PPP.Interface',
+  'InternetGatewayDevice.WANDevice', 'Device.IP.Interface', 'Device.PPP.Interface', 'Device.Optical',
+  'InternetGatewayDevice.LANDevice.1.Hosts.HostNumberOfEntries', 'InternetGatewayDevice.LANDevice.1.WLANConfiguration',
+  'Device.Hosts.HostNumberOfEntries', 'Device.WiFi.AccessPoint', 'Device.WiFi.SSID',
 ];
 const SYNC_OVERLAP_MS = 2 * 60_000;
 const TASK_TTL_MS = parseInt(process.env.GENIEACS_TASK_TTL_MIN || '1440', 10) * 60_000;
@@ -64,7 +71,29 @@ export class GenieacsBridgeService implements OnModuleInit {
   ) {}
 
   onModuleInit() {
-    if (this.enabled) this.logger.log(`Motor TR-069: GenieACS (NBI ${this.nbi.baseUrl})`);
+    if (!this.enabled) return;
+    this.logger.log(`Motor TR-069: GenieACS (NBI ${this.nbi.baseUrl})`);
+    this.installCollector().catch(() => undefined);
+  }
+
+  /**
+   * Instala no GenieACS o provision + preset que renovam sinal óptico, tráfego
+   * e hosts a cada janela de coleta. Desligável com METRICS_COLLECT_PROVISION=false.
+   */
+  private async installCollector(attempt = 1): Promise<void> {
+    if (process.env.METRICS_COLLECT_PROVISION === 'false') return;
+    try {
+      const script = collectorScript();
+      if ((await this.nbi.getProvisionScript(COLLECTOR_NAME)) !== script) {
+        await this.nbi.putProvision(COLLECTOR_NAME, script);
+        this.logger.log(`Provision "${COLLECTOR_NAME}" instalado no GenieACS (coleta a cada ${collectorIntervalMinutes()} min)`);
+      }
+      await this.nbi.putPreset(COLLECTOR_NAME, collectorPreset());
+    } catch (err: any) {
+      const delay = Math.min(300_000, 15_000 * attempt);
+      this.logger.warn(`Provision de coleta não instalado (${err.message}); nova tentativa em ${delay / 1000}s`);
+      setTimeout(() => this.installCollector(attempt + 1).catch(() => undefined), delay).unref();
+    }
   }
 
   private async guarded(key: keyof GenieacsBridgeService['busy'], fn: () => Promise<void>) {
@@ -186,12 +215,13 @@ export class GenieacsBridgeService implements OnModuleInit {
       return this.refreshDevice(acsDeviceId, 'full');
     }
 
-    // Só o que mudou (UpTime muda sempre e não justifica regravar a árvore)
+    // Só o que mudou (UpTime, sinal óptico e contadores mudam sempre e não
+    // justificam regravar a árvore: vão para o snapshot, abaixo)
     const changed: Record<string, string> = {};
     for (const [path, leaf] of Object.entries(flat.leaves)) {
       if (current[path] === undefined || String(current[path]) !== leaf.value) changed[path] = leaf.value;
     }
-    const significant = Object.keys(changed).filter((k) => !/\.UpTime$/.test(k));
+    const significant = Object.keys(changed).filter((k) => !/\.UpTime$/.test(k) && !METRIC_PATH_RE.test(k));
     const newLeaves = Object.keys(flat.leaves).filter((p) => !(discovered._values && p in discovered._values));
 
     const columns: Record<string, any> = {
@@ -235,6 +265,23 @@ export class GenieacsBridgeService implements OnModuleInit {
       };
       columns.discoveredPaths = leafPaths;
       columns.parameterMeta = meta;
+    }
+
+    // Retrato normalizado (sinal, tráfego, hosts, Wi-Fi, PPPoE) com os valores mais recentes
+    try {
+      const merged: Record<string, any> = { ...current };
+      const stamps: Record<string, string | undefined> = {};
+      for (const [path, leaf] of Object.entries(flat.leaves)) {
+        merged[path] = leaf.value;
+        stamps[path] = leaf.timestamp;
+      }
+      const snapshot = buildSnapshot(merged, stamps);
+      columns.snapshot = snapshot as any;
+      columns.snapshotAt = new Date();
+      columns.rxPower = snapshot.rx ?? null;
+      columns.pppoeLogin = snapshot.pppoe ?? null;
+    } catch (err: any) {
+      this.logger.warn(`Snapshot de ${serial} não calculado: ${err.message}`);
     }
 
     await this.prisma.device.update({ where: { id: device.id }, data: columns });

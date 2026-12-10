@@ -18,6 +18,17 @@ function parse(e: Entry): Definition {
   try { return JSON.parse(e.value); } catch { return { paths: [], label: e.key }; }
 }
 
+// Fontes automáticas: o backend calcula a partir do perfil detectado do equipamento.
+const AUTO_SOURCES: Record<string, string> = {
+  'auto:loginPPPoE': 'Login PPPoE',
+  'auto:wanIp': 'IP da WAN',
+  'auto:wifi24Ssid': 'Nome do Wi-Fi 2.4 GHz',
+  'auto:wifi5Ssid': 'Nome do Wi-Fi 5 GHz',
+  'auto:clientes': 'Clientes conectados',
+  'auto:firmware': 'Versão de firmware',
+  'auto:urlAcs': 'URL do ACS no equipamento',
+};
+
 function VpForm({ initial, onClose, onSaved }: { initial?: Entry; onClose: () => void; onSaved: () => void }) {
   const def = initial ? parse(initial) : { paths: [], label: '', transform: 'first' as const };
   const [name, setName] = useState(initial ? initial.key.replace(/^virtualparam\./, '') : '');
@@ -54,10 +65,19 @@ function VpForm({ initial, onClose, onSaved }: { initial?: Entry; onClose: () =>
           </Field>
           <Field label="Nome exibido" htmlFor="vp-label"><input id="vp-label" className={inputClass} value={label} onChange={(e) => setLabel(e.target.value)} placeholder="ex.: Wi-Fi 2,4 GHz" /></Field>
         </div>
-        <Field label="Caminhos (um por linha)" htmlFor="vp-paths" hint="Coloque os caminhos dos diferentes fabricantes; o valor vem do primeiro que existir no equipamento.">
+        <Field label="Caminhos (um por linha)" htmlFor="vp-paths" hint="O valor vem do primeiro que existir no equipamento. Prefira uma fonte automática: ela é detectada em cada modelo (TR-098 e TR-181) e não depende de índices fixos.">
           <textarea id="vp-paths" rows={5} className={`${inputClass} font-mono text-xs`} value={paths} onChange={(e) => setPaths(e.target.value)}
-            placeholder={'InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID\nDevice.WiFi.SSID.1.SSID'} required />
+            placeholder={'auto:wifi24Ssid\nInternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID'} required />
         </Field>
+        <div className="flex flex-wrap gap-1.5" aria-label="Fontes automáticas">
+          {Object.entries(AUTO_SOURCES).map(([k, v]) => (
+            <button key={k} type="button" title={k}
+              onClick={() => setPaths((cur) => (cur.split('\n').includes(k) ? cur : [k, cur].filter(Boolean).join('\n')))}
+              className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 hover:border-primary hover:text-primary">
+              + {v}
+            </button>
+          ))}
+        </div>
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Como combinar" htmlFor="vp-transform">
             <select id="vp-transform" className={inputClass} value={transform} onChange={(e) => setTransform(e.target.value as any)}>
@@ -135,7 +155,9 @@ export default function VirtualParams() {
                     </div>
                     {d.description && <p className="text-xs text-slate-500 mt-1">{d.description}</p>}
                     <ul className="mt-1.5 space-y-0.5">
-                      {d.paths.slice(0, 4).map((p) => <li key={p} className="text-xs font-mono text-slate-600 dark:text-slate-400 break-all">• {p}</li>)}
+                      {d.paths.slice(0, 4).map((p) => AUTO_SOURCES[p]
+                        ? <li key={p} className="text-xs text-slate-600 dark:text-slate-400">• <Pill tone="success" dot={false}>automático</Pill> {AUTO_SOURCES[p]}</li>
+                        : <li key={p} className="text-xs font-mono text-slate-600 dark:text-slate-400 break-all">• {p}</li>)}
                       {d.paths.length > 4 && <li className="text-xs text-slate-400">+ {d.paths.length - 4} caminho(s)</li>}
                     </ul>
                   </div>

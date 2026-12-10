@@ -19,6 +19,7 @@ import { ScriptsModule } from './scripts/scripts.module';
 import { SystemConfigModule } from './system-config/system-config.module';
 import { TasksModule } from './tasks/tasks.module';
 import { DiscoveryEngineModule } from './discovery-engine/discovery-engine.module';
+import { MetricsModule } from './metrics/metrics.module';
 
 @Module({
   imports: [
@@ -41,6 +42,7 @@ import { DiscoveryEngineModule } from './discovery-engine/discovery-engine.modul
     SystemConfigModule,
     TasksModule,
     DiscoveryEngineModule,
+    MetricsModule,
   ],
   providers: [PrismaService],
   exports: [PrismaService],

@@ -1,22 +1,38 @@
-import { useEffect, useMemo, useState } from 'react';
+import { ReactNode, useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Router, Wifi, WifiOff, ListTodo, AlertTriangle, Activity, Layers, Radio, ArrowRight, CheckCircle2 } from 'lucide-react';
-import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
+import { Router, Wifi, WifiOff, AlertTriangle, Radio, RefreshCw, ArrowRight } from 'lucide-react';
+import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import api from '../lib/api';
-import { Card, DeviceStatus, EmptyState, PageHeader, Pill, StatCard, Spinner } from '../components/ui';
+import { Card, EmptyState, PageHeader, Pill, StatCard, Spinner } from '../components/ui';
 import { dateTime, number, relativeTime } from '../lib/format';
+import { seriesColors } from '../lib/cpe';
 
-interface Stats {
-  online: number; offline: number; totalDevices: number; totalModels: number; totalFirmwares: number;
-  pendingTasks: number; failedTasks24h: number; completedTasks24h: number;
-  openAlerts: Record<string, number>; lastInformAt: string | null;
-  fleet: { model: string; firmware: string; count: number }[];
+interface Park {
+  days: number;
+  collectMinutes: number;
+  lastCollectAt: string | null;
+  totals: { total: number; online: number; offline: number; newSince: number; dropped24h: number; badSignal: number };
+  offline: { now: number; peak: { offline: number; t: string } | null; availability: number | null; series: { t: string; offline: number; total: number }[] };
+  attention: { massDrop: { count: number; at: string } | null; openAlerts: number; badSignal: number; frequent: number; duplicatePppoe: number };
+  signal: { strong: number; ideal: number; limit: number; bad: number; none: number };
+  models: { model: string; count: number }[];
+  firmware: { model: string; firmware: string; count: number }[];
+  wifi: { band24: { total: number; clean: number; channels: { channel: number; count: number }[] }; band5: { total: number; channels: { channel: number; count: number }[] } };
+  events: { drops: number; reboots: number; resets: number; signalWorse: number; firmwareChanges: number };
+  recent: { at: string; kind: string; detail: string | null; deviceId: string; serial: string | null; pppoe: string | null; client: string | null }[];
 }
 
+interface Stats { pendingTasks: number; failedTasks24h: number; completedTasks24h: number }
 interface LiveEvent { id: string; at: string; tone: 'success' | 'danger' | 'info' | 'neutral'; text: string }
 
-const SEVERITY_LABEL: Record<string, { label: string; tone: 'danger' | 'warning' | 'info' }> = {
-  CRITICAL: { label: 'Crítico', tone: 'danger' }, WARNING: { label: 'Atenção', tone: 'warning' }, INFO: { label: 'Informativo', tone: 'info' },
+const RANGES = [{ days: 1, label: '24 h' }, { days: 7, label: '7 dias' }, { days: 30, label: '30 dias' }];
+
+const EVENT_KIND: Record<string, { label: string; tone: 'danger' | 'warning' | 'info' | 'neutral' }> = {
+  drop: { label: 'Caiu', tone: 'danger' },
+  reboot: { label: 'Reiniciou', tone: 'info' },
+  bootstrap: { label: 'Registro / reset', tone: 'neutral' },
+  firmware: { label: 'Firmware', tone: 'neutral' },
+  signal: { label: 'Sinal óptico ruim', tone: 'warning' },
 };
 
 /** Traduz um evento do WebSocket/log para uma linha legível. */
@@ -37,29 +53,63 @@ function describe(ev: any): LiveEvent | null {
   }
 }
 
+const pct = (v: number | null | undefined, digits = 1) =>
+  v === null || v === undefined ? '—' : `${(v * 100).toLocaleString('pt-BR', { maximumFractionDigits: digits })}%`;
+
+/** Barra horizontal com rótulo, valor e link opcional. */
+function BarRow({ label, hint, value, max, color, to }: { label: ReactNode; hint?: ReactNode; value: number; max: number; color: string; to?: string }) {
+  const body = (
+    <div className="py-2">
+      <div className="flex items-baseline justify-between gap-3 text-sm">
+        <span className="font-semibold text-slate-900 dark:text-white truncate">{label} {hint && <span className="font-normal text-xs text-slate-500">{hint}</span>}</span>
+        <span className="font-bold tabular-nums text-slate-900 dark:text-white">{number(value)}</span>
+      </div>
+      <div className="mt-1.5 h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+        <div className={`h-full rounded-full ${color}`} style={{ width: `${max ? Math.max((value / max) * 100, value ? 2 : 0) : 0}%` }} />
+      </div>
+    </div>
+  );
+  return to ? <Link to={to} className="block rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800/50 -mx-2 px-2">{body}</Link> : body;
+}
+
+function Attention({ tone, title, text, to, cta }: { tone: 'danger' | 'warning' | 'info'; title: string; text: string; to: string; cta: string }) {
+  const border = tone === 'danger' ? 'border-l-danger bg-danger/5' : tone === 'warning' ? 'border-l-warning bg-warning/5' : 'border-l-primary bg-primary/5';
+  return (
+    <li className={`rounded-lg border-l-4 ${border} p-3`}>
+      <p className="text-sm font-bold text-slate-900 dark:text-white">{title}</p>
+      <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">{text}</p>
+      <Link to={to} className="inline-block mt-1 text-xs font-bold text-primary hover:underline">{cta} →</Link>
+    </li>
+  );
+}
+
 export default function Dashboard() {
   const navigate = useNavigate();
+  const [days, setDays] = useState(7);
+  const [park, setPark] = useState<Park | null>(null);
   const [stats, setStats] = useState<Stats | null>(null);
-  const [recent, setRecent] = useState<any[]>([]);
-  const [alerts, setAlerts] = useState<any[]>([]);
-  const [hourly, setHourly] = useState<any[]>([]);
+  const [loading, setLoading] = useState(false);
   const [events, setEvents] = useState<LiveEvent[]>([]);
   const [live, setLive] = useState(false);
+  const colors = seriesColors();
 
-  const load = () => {
+  const load = (d = days) => {
+    setLoading(true);
+    api.get('/metrics/park', { params: { days: d } }).then(({ data }) => setPark(data)).catch(() => undefined).finally(() => setLoading(false));
     api.get('/acs/stats').then(({ data }) => setStats(data)).catch(() => undefined);
-    api.get('/devices', { params: { limit: 6 } }).then(({ data }) => setRecent(data.data || [])).catch(() => undefined);
-    api.get('/alerts', { params: { resolved: 'false', limit: 5 } }).then(({ data }) => setAlerts(data.data || [])).catch(() => undefined);
-    api.get('/acs/provisioning-per-hour').then(({ data }) => setHourly(data || [])).catch(() => undefined);
   };
 
   useEffect(() => {
-    load();
+    load(days);
+    const t = setInterval(() => load(days), 60_000);
+    return () => clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [days]);
+
+  useEffect(() => {
     api.get('/logs', { params: { limit: 15 } })
       .then(({ data }) => setEvents((data.data || []).map(describe).filter(Boolean) as LiveEvent[]))
       .catch(() => undefined);
-    const t = setInterval(load, 30_000);
-    return () => clearInterval(t);
   }, []);
 
   // Eventos ao vivo (WebSocket)
@@ -87,145 +137,193 @@ export default function Dashboard() {
     return () => { closed = true; ws?.close(); if (retry) clearTimeout(retry); };
   }, []);
 
-  const onlinePct = stats && stats.totalDevices ? Math.round((stats.online / stats.totalDevices) * 100) : 0;
-  const alertTotal = useMemo(() => Object.values(stats?.openAlerts || {}).reduce((a, b) => a + b, 0), [stats]);
+  if (!park) return <Spinner />;
 
-  if (!stats) return <Spinner />;
+  const t = park.totals;
+  const periodLabel = days === 1 ? '24 h' : `${days} dias`;
+  const signalMax = Math.max(park.signal.ideal, park.signal.limit, park.signal.bad, park.signal.none, park.signal.strong, 1);
+  const topModels = park.models.slice(0, 5);
+  const otherModels = park.models.slice(5);
+  const firmwareMax = Math.max(...park.firmware.map((f) => f.count), 1);
+  const series = park.offline.series;
+  const ch5Top = park.wifi.band5.channels.slice(0, 3);
+
+  const attention: ReactNode[] = [];
+  if (park.attention.massDrop) {
+    attention.push(<Attention key="mass" tone="danger" title="Queda em massa"
+      text={`${park.attention.massDrop.count} CPEs caíram juntos às ${new Date(park.attention.massDrop.at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })} (${relativeTime(park.attention.massDrop.at)}). Verifique fibra, energia ou OLT.`}
+      to="/devices?status=OFFLINE" cta="Ver CPEs offline" />);
+  }
+  if (park.attention.openAlerts) attention.push(<Attention key="alerts" tone="warning" title="Alertas abertos" text={`${park.attention.openAlerts} alerta(s) aguardando tratamento no painel.`} to="/alerts" cta="Ver alertas" />);
+  if (park.attention.badSignal) attention.push(<Attention key="signal" tone="warning" title="Sinal óptico ruim" text={`${park.attention.badSignal} CPE(s) com RX abaixo de −27 dBm na última leitura.`} to="/devices?signal=bad" cta="Ver CPEs" />);
+  if (park.attention.frequent) attention.push(<Attention key="freq" tone="warning" title="Caem com frequência" text={`${park.attention.frequent} CPE(s) com 3 ou mais quedas ou reinícios em ${periodLabel}: candidatos a visita técnica.`} to="/alerts" cta="Ver alertas" />);
+  if (stats?.failedTasks24h) attention.push(<Attention key="tasks" tone="warning" title="Comandos com falha" text={`${stats.failedTasks24h} comando(s) falharam nas últimas 24 h (${stats.pendingTasks} na fila).`} to="/logs" cta="Ver registros" />);
+  if (park.attention.duplicatePppoe) attention.push(<Attention key="pppoe" tone="info" title="Higienização da base" text={`${park.attention.duplicatePppoe} login(s) PPPoE em mais de um CPE.`} to="/devices?sort=login" cta="Ver por login" />);
 
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Painel"
-        subtitle={stats.lastInformAt ? `Último contato de equipamento ${relativeTime(stats.lastInformAt)}` : 'Nenhum equipamento conectou ainda'}
+        title="Painel do parque"
+        subtitle={park.lastCollectAt
+          ? `Última coleta ${relativeTime(park.lastCollectAt)} (a cada ${park.collectMinutes} min)`
+          : `O histórico começa na primeira coleta (a cada ${park.collectMinutes} min)`}
+        actions={
+          <>
+            <div className="flex rounded-lg border border-slate-200 dark:border-slate-700 overflow-hidden" role="group" aria-label="Período">
+              {RANGES.map((r) => (
+                <button key={r.days} onClick={() => setDays(r.days)} aria-pressed={days === r.days}
+                  className={`px-3 py-2 text-sm font-semibold ${days === r.days ? 'bg-primary text-white' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'}`}>
+                  {r.label}
+                </button>
+              ))}
+            </div>
+            <button onClick={() => load()} aria-label="Atualizar" className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:bg-slate-50 dark:hover:bg-slate-800">
+              <RefreshCw size={16} className={loading ? 'animate-spin' : ''} />
+            </button>
+          </>
+        }
       />
 
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <StatCard label="Equipamentos" value={number(stats.totalDevices)} hint={`${number(stats.totalModels)} modelo(s) cadastrado(s)`} icon={Router} tone="info" to="/devices" />
-        <StatCard label="Online" value={number(stats.online)} hint={`${onlinePct}% da frota`} icon={Wifi} tone="success" to="/devices?status=ONLINE" />
-        <StatCard label="Offline" value={number(stats.offline)} hint="Sem contato recente" icon={WifiOff} tone={stats.offline ? 'warning' : 'neutral'} to="/devices?status=OFFLINE" />
-        <StatCard label="Comandos na fila" value={number(stats.pendingTasks)}
-          hint={stats.failedTasks24h ? `${number(stats.failedTasks24h)} falha(s) nas últimas 24h` : `${number(stats.completedTasks24h)} concluído(s) em 24h`}
-          icon={ListTodo} tone={stats.failedTasks24h ? 'danger' : 'info'} />
+        <StatCard label="Total de CPEs" value={number(t.total)} hint={`+${number(t.newSince)} novos em ${periodLabel}`} icon={Router} tone="info" to="/devices" />
+        <StatCard label="Online" value={number(t.online)} hint={`${t.total ? pct(t.online / t.total) : '—'} do parque`} icon={Wifi} tone="success" to="/devices?status=ONLINE" />
+        <StatCard label="Offline" value={number(t.offline)} hint={`${number(t.dropped24h)} caíram nas últimas 24 h`} icon={WifiOff} tone={t.offline ? 'warning' : 'neutral'} to="/devices?status=OFFLINE" />
+        <StatCard label="Sinal óptico ruim" value={number(t.badSignal)} hint="RX abaixo de −27 dBm agora" icon={AlertTriangle} tone={t.badSignal ? 'danger' : 'neutral'} to="/devices?signal=bad" />
       </div>
 
-      {/* Saúde da frota */}
-      <Card>
-        <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
-          <p className="text-sm font-bold text-slate-900 dark:text-white">Disponibilidade da frota</p>
-          <p className="text-xs text-slate-500">{number(stats.online)} de {number(stats.totalDevices)} equipamentos online</p>
-        </div>
-        <div className="h-3 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden flex" role="img" aria-label={`${onlinePct}% online`}>
-          <div className="bg-success transition-all" style={{ width: `${onlinePct}%` }} />
-          <div className="bg-slate-300 dark:bg-slate-600 transition-all" style={{ width: `${stats.totalDevices ? 100 - onlinePct : 0}%` }} />
-        </div>
-        <div className="flex gap-4 mt-2 text-xs text-slate-500">
-          <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-success" /> Online</span>
-          <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-slate-300 dark:bg-slate-600" /> Offline</span>
-        </div>
-      </Card>
-
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
-        <Card className="xl:col-span-2" title="Atividade nas últimas 24h" subtitle="Eventos recebidos dos equipamentos por hora" icon={Activity}>
-          <div className="h-[240px]">
-            {hourly.some((h) => h.count > 0) ? (
+        <Card className="xl:col-span-2" title="CPEs offline" subtitle="Quantos CPEs ficaram sem contato em cada coleta do período">
+          <div className="flex flex-wrap gap-3 mb-3">
+            <div className="rounded-lg bg-slate-50 dark:bg-slate-800/60 px-3 py-2"><p className="text-[11px] text-slate-500">Agora</p><p className="font-black text-lg tabular-nums">{number(park.offline.now)}</p></div>
+            <div className="rounded-lg bg-slate-50 dark:bg-slate-800/60 px-3 py-2"><p className="text-[11px] text-slate-500">Pico</p>
+              <p className="font-black text-lg tabular-nums">{park.offline.peak ? number(park.offline.peak.offline) : '—'} {park.offline.peak && <span className="text-[11px] font-normal text-slate-500">{dateTime(park.offline.peak.t)}</span>}</p></div>
+            <div className="rounded-lg bg-slate-50 dark:bg-slate-800/60 px-3 py-2"><p className="text-[11px] text-slate-500">Disponibilidade média</p><p className="font-black text-lg tabular-nums text-success">{pct(park.offline.availability)}</p></div>
+          </div>
+          <div className="h-[220px]">
+            {series.length > 1 ? (
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={hourly}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="currentColor" className="text-slate-200 dark:text-slate-800" vertical={false} />
-                  <XAxis dataKey="hour" tick={{ fontSize: 11, fill: '#94a3b8' }} tickFormatter={(v) => new Date(v).toLocaleTimeString('pt-BR', { hour: '2-digit' }) + 'h'} />
+                <AreaChart data={series}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} vertical={false} />
+                  <XAxis dataKey="t" tick={{ fontSize: 11, fill: '#94a3b8' }} minTickGap={50}
+                    tickFormatter={(v) => new Date(v).toLocaleString('pt-BR', days === 1 ? { hour: '2-digit', minute: '2-digit' } : { weekday: 'short', day: '2-digit' })} />
                   <YAxis tick={{ fontSize: 11, fill: '#94a3b8' }} allowDecimals={false} width={32} />
-                  <Tooltip labelFormatter={(l) => dateTime(l)} formatter={(v: number) => [v, 'Eventos']} />
-                  <Bar dataKey="count" fill="hsl(var(--primary))" radius={[4, 4, 0, 0]} />
-                </BarChart>
+                  <Tooltip labelFormatter={(l) => dateTime(String(l))} formatter={(v: number) => [`${v} CPE(s) offline`, '']} separator="" />
+                  <Area type="stepAfter" dataKey="offline" stroke={colors.a} strokeWidth={2} fill={colors.a} fillOpacity={0.12} isAnimationActive={false} />
+                </AreaChart>
               </ResponsiveContainer>
             ) : (
-              <EmptyState icon={Activity} title="Sem atividade nas últimas 24h" />
+              <EmptyState icon={WifiOff} title="Ainda sem histórico" description={`O gráfico aparece depois das primeiras coletas (a cada ${park.collectMinutes} min).`} />
             )}
           </div>
         </Card>
 
-        <Card title="Alertas abertos" subtitle={alertTotal ? `${alertTotal} no total` : 'Nenhum alerta aberto'} icon={AlertTriangle}
-          actions={<Link to="/alerts" className="text-xs font-bold text-primary hover:underline">Ver todos</Link>}>
-          {alerts.length === 0 ? (
-            <EmptyState icon={CheckCircle2} title="Tudo em ordem" description="Nenhum alerta aguardando atenção." />
-          ) : (
-            <ul className="space-y-2">
-              {alerts.map((a) => {
-                const sev = SEVERITY_LABEL[a.severity] || SEVERITY_LABEL.INFO;
-                return (
-                  <li key={a.id} className="p-3 rounded-lg border border-slate-100 dark:border-slate-800">
-                    <div className="flex items-center justify-between gap-2">
-                      <Pill tone={sev.tone}>{sev.label}</Pill>
-                      <span className="text-[11px] text-slate-400">{relativeTime(a.createdAt)}</span>
-                    </div>
-                    <p className="text-sm font-semibold text-slate-900 dark:text-white mt-1.5">{a.title}</p>
-                    {a.device?.serial && <p className="text-xs text-slate-500 font-mono">{a.device.serial}</p>}
-                  </li>
-                );
-              })}
-            </ul>
-          )}
+        <Card title="Pede atenção agora" subtitle="Detectado pelo coletor na última rodada">
+          {attention.length === 0
+            ? <EmptyState icon={Wifi} title="Nada pedindo atenção" description="Sem quedas em massa, alertas abertos ou sinal ruim." />
+            : <ul className="space-y-2">{attention}</ul>}
         </Card>
       </div>
 
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
-        <Card title="Últimos contatos" icon={Router} padded={false}
-          actions={<Link to="/devices" className="text-xs font-bold text-primary hover:underline flex items-center gap-1">Todos <ArrowRight size={12} /></Link>}>
-          {recent.length === 0 ? (
-            <EmptyState icon={Router} title="Nenhum equipamento conectado"
-              description="Configure a URL e a credencial do ACS no roteador (Configurações → Credenciais TR-069)." />
-          ) : (
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <Card title="Sinal óptico do parque" subtitle="RX de cada CPE na última leitura">
+          {park.signal.strong > 0 && <BarRow label="Forte demais" hint="acima de −8" value={park.signal.strong} max={signalMax} color="bg-warning" />}
+          <BarRow label="Ideal" hint="−8 a −25 dBm" value={park.signal.ideal} max={signalMax} color="bg-success" />
+          <BarRow label="No limite" hint="−25 a −27" value={park.signal.limit} max={signalMax} color="bg-warning" />
+          <BarRow label="Ruim" hint="abaixo de −27" value={park.signal.bad} max={signalMax} color="bg-danger" to="/devices?signal=bad" />
+          <BarRow label="Sem leitura" hint="offline ou sem o parâmetro" value={park.signal.none} max={signalMax} color="bg-slate-400" />
+        </Card>
+
+        <Card title="CPEs por modelo" subtitle="Do maior para o menor parque">
+          {topModels.length === 0 ? <EmptyState icon={Router} title="Sem CPEs" /> : (
+            <>
+              {topModels.map((m) => (
+                <BarRow key={m.model} label={m.model} value={m.count} max={topModels[0].count} color="bg-primary" to={`/devices?modelo=${encodeURIComponent(m.model)}`} />
+              ))}
+              {otherModels.length > 0 && (
+                <p className="text-xs text-slate-500 mt-2">+ {number(otherModels.reduce((a, m) => a + m.count, 0))} CPE(s) de {otherModels.length} outro(s) modelo(s)</p>
+              )}
+            </>
+          )}
+        </Card>
+
+        <Card title={`Eventos · ${periodLabel}`} subtitle="Comparando cada CPE com a coleta anterior">
+          <div className="grid grid-cols-2 gap-3">
+            {[
+              { label: 'Quedas', value: park.events.drops, tone: 'text-danger' },
+              { label: 'Reinícios', value: park.events.reboots, tone: 'text-slate-900 dark:text-white' },
+              { label: 'Resets de fábrica', value: park.events.resets, tone: 'text-slate-900 dark:text-white' },
+              { label: 'Sinal ficou ruim', value: park.events.signalWorse, tone: 'text-warning' },
+              { label: 'Trocas de firmware', value: park.events.firmwareChanges, tone: 'text-slate-900 dark:text-white' },
+            ].map((e) => (
+              <div key={e.label} className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3">
+                <p className="text-[11px] font-semibold text-slate-500">{e.label}</p>
+                <p className={`text-2xl font-black tabular-nums ${e.value ? e.tone : 'text-slate-400'}`}>{number(e.value)}</p>
+              </div>
+            ))}
+          </div>
+        </Card>
+      </div>
+
+      <div className="grid grid-cols-1 xl:grid-cols-[3fr_2fr] gap-6">
+        <Card title="Últimos eventos" subtitle="O que mudou nas últimas coletas" padded={false}
+          actions={<Link to="/alerts" className="text-xs font-bold text-primary hover:underline flex items-center gap-1">Alertas <ArrowRight size={12} /></Link>}>
+          {park.recent.length === 0 ? <EmptyState icon={Radio} title="Nenhum evento ainda" /> : (
             <div className="overflow-x-auto mt-3">
               <table className="w-full text-sm">
                 <thead>
                   <tr className="text-left text-[11px] font-bold text-slate-500 uppercase tracking-wider border-b border-slate-100 dark:border-slate-800">
-                    <th className="px-5 py-2">Equipamento</th><th className="px-5 py-2">Situação</th><th className="px-5 py-2">Último contato</th>
+                    <th className="px-5 py-2">Quando</th><th className="px-5 py-2">Evento</th><th className="px-5 py-2">Cliente</th><th className="px-5 py-2 hidden md:table-cell">CPE</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {recent.map((d) => (
-                    <tr key={d.id} onClick={() => navigate(`/devices/${d.id}`)} className="cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/50">
-                      <td className="px-5 py-3">
-                        <p className="font-mono font-semibold text-slate-900 dark:text-white">{d.serial}</p>
-                        <p className="text-xs text-slate-500">{[d.manufacturer, d.modelName].filter(Boolean).join(' ')}</p>
-                      </td>
-                      <td className="px-5 py-3"><DeviceStatus status={d.status} /></td>
-                      <td className="px-5 py-3 text-slate-500 whitespace-nowrap" title={dateTime(d.lastContact)}>{relativeTime(d.lastContact)}</td>
-                    </tr>
-                  ))}
+                  {park.recent.map((e, i) => {
+                    const k = EVENT_KIND[e.kind] || { label: e.kind, tone: 'neutral' as const };
+                    return (
+                      <tr key={i} onClick={() => navigate(`/devices/${e.deviceId}`)} className="cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                        <td className="px-5 py-2.5 whitespace-nowrap text-slate-500" title={dateTime(e.at)}>{relativeTime(e.at)}</td>
+                        <td className="px-5 py-2.5"><Pill tone={k.tone}>{k.label}</Pill></td>
+                        <td className="px-5 py-2.5">
+                          <span className="font-semibold text-slate-900 dark:text-white">{e.client || '—'}</span>
+                          <span className="ml-2 font-mono text-xs text-slate-500">{[e.pppoe, e.detail].filter(Boolean).join(' · ')}</span>
+                        </td>
+                        <td className="px-5 py-2.5 hidden md:table-cell font-mono text-xs text-slate-500">{e.serial}</td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
           )}
         </Card>
 
-        <Card title="Frota por modelo e firmware" icon={Layers} padded={false}>
-          {stats.fleet.length === 0 ? (
-            <EmptyState icon={Layers} title="Sem equipamentos" />
-          ) : (
-            <ul className="divide-y divide-slate-100 dark:divide-slate-800 mt-3">
-              {stats.fleet.map((f) => {
-                const pct = stats.totalDevices ? Math.round((f.count / stats.totalDevices) * 100) : 0;
-                return (
-                  <li key={`${f.model}-${f.firmware}`} className="px-5 py-3">
-                    <div className="flex items-center justify-between gap-3 text-sm">
-                      <span className="font-semibold text-slate-900 dark:text-white truncate">{f.model}</span>
-                      <span className="text-slate-500 tabular-nums">{number(f.count)}</span>
-                    </div>
-                    <div className="flex items-center gap-3 mt-1.5">
-                      <code className="text-xs text-slate-500 font-mono w-40 truncate">{f.firmware}</code>
-                      <div className="flex-1 h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                        <div className="h-full bg-primary" style={{ width: `${pct}%` }} />
-                      </div>
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </Card>
+        <div className="space-y-6">
+          <Card title="Wi-Fi do parque" subtitle="Canais informados pelos CPEs online">
+            {park.wifi.band24.total === 0 && park.wifi.band5.total === 0 ? (
+              <p className="text-sm text-slate-500">Sem leitura de canal ainda.</p>
+            ) : (
+              <>
+                <BarRow label="2,4 GHz nos canais 1, 6 e 11" value={park.wifi.band24.clean} max={park.wifi.band24.total} color="bg-success"
+                  hint={park.wifi.band24.total ? `${pct(park.wifi.band24.clean / park.wifi.band24.total, 0)} de ${park.wifi.band24.total}` : ''} />
+                <p className="text-[11px] text-slate-500 -mt-1 mb-2">Os demais canais se sobrepõem a dois vizinhos.</p>
+                {ch5Top.length > 0 && (
+                  <p className="text-sm text-slate-600 dark:text-slate-300">
+                    <span className="font-semibold">5 GHz</span> mais usados: {ch5Top.map((c) => `canal ${c.channel} (${c.count})`).join(', ')}
+                  </p>
+                )}
+              </>
+            )}
+          </Card>
+
+          <Card title="Firmware do parque" subtitle="Versões mais comuns por modelo">
+            {park.firmware.length === 0 ? <p className="text-sm text-slate-500">Sem CPEs.</p> : park.firmware.map((f) => (
+              <BarRow key={`${f.model}-${f.firmware}`} label={f.model} hint={<code className="font-mono">{f.firmware}</code>} value={f.count} max={firmwareMax} color="bg-primary"
+                to={f.firmware !== '—' ? `/devices?firmware=${encodeURIComponent(f.firmware)}` : undefined} />
+            ))}
+          </Card>
+        </div>
       </div>
 
-      <Card title="Eventos" subtitle="Atualização em tempo real" icon={Radio}
+      <Card title="Atividade ao vivo" subtitle="Atualização em tempo real" icon={Radio}
         actions={<Pill tone={live ? 'success' : 'neutral'}>{live ? 'Ao vivo' : 'Reconectando...'}</Pill>}>
         {events.length === 0 ? (
           <EmptyState icon={Radio} title="Aguardando eventos" />

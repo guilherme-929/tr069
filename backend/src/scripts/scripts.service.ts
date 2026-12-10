@@ -1,5 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../common/prisma.service';
+import { evaluateGate } from '../models/homologation-gate';
+import { guardWrites } from '../acs/write-guard';
 
 export interface ScriptAction {
   type: 'setParameter' | 'getParameter' | 'setTag' | 'clearTag' | 'log' | 'clear' | 'reboot' | 'download';
@@ -314,6 +316,12 @@ export class ScriptsService {
     const meta = (device?.parameterMeta as Record<string, string>) || {};
     const leaves: string[] = allParams.__discovered__?._leaves || [];
 
+    // Caminho do outro modelo de dados (TR-098 × TR-181) nunca existe no equipamento.
+    const keys = Object.keys(allParams);
+    const root = keys.some((k) => k.startsWith('InternetGatewayDevice.')) ? 'InternetGatewayDevice'
+      : keys.some((k) => k.startsWith('Device.')) ? 'Device' : null;
+    if (root && /^(InternetGatewayDevice|Device)\./.test(path) && !path.startsWith(root + '.')) return false;
+
     let names: string[];
     if (path.includes('*')) {
       if (!leaves.length) return false; // sem descoberta ainda: a árvore é lida na descoberta
@@ -353,6 +361,14 @@ export class ScriptsService {
     const device = await this.prisma.device.findUnique({ where: { id: deviceId }, include: { model: true, tenant: true } });
     if (!device) return { status: 'skipped' };
 
+    // Scripts automáticos obedecem à homologação: modelo/firmware não liberado
+    // (e que não seja piloto) não recebe alterações.
+    const gate = evaluateGate(device.model, device);
+    if (!gate.allowed) {
+      this.warnOnce(`gate:${deviceId}:${gate.reason}`, `[HOMOLOG] Scripts não alteram ${device.serial}: ${gate.reason}`);
+      return { status: 'blocked', note: `Bloqueado: ${gate.reason}` };
+    }
+
     const unsupported = (device.model?.unsupportedParameters as string[]) || [];
     if (unsupported.includes(path)) return { status: 'skipped', note: 'Parâmetro não suportado pelo modelo' };
 
@@ -366,6 +382,10 @@ export class ScriptsService {
     if (leaves.length > 0 && !(path in deviceParams) && !leaves.includes(path)) {
       this.warnOnce(`missing:${device.modelName}:${path}`, `Parâmetro inexistente no ${device.modelName} (script ignorado): ${path}`);
       return { status: 'skipped', note: 'Parâmetro não existe neste equipamento' };
+    }
+    if (guardWrites(deviceParams, [{ name: path, value: String(value ?? '') }], { mode: 'lenient' }).dropped.length) {
+      this.warnOnce(`ro:${device.modelName}:${path}`, `Parâmetro somente leitura no ${device.modelName} (script ignorado): ${path}`);
+      return { status: 'skipped', note: 'Parâmetro somente leitura neste equipamento' };
     }
 
     const guard = this.guardProtected(path, value, device.acsPublicUrlOverride || device.tenant?.acsPublicUrl);

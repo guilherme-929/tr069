@@ -14,6 +14,8 @@ export class ClientsService {
         { name: { contains: query.search, mode: 'insensitive' } },
         { document: { contains: query.search, mode: 'insensitive' } },
         { contract: { contains: query.search, mode: 'insensitive' } },
+        { code: { contains: query.search, mode: 'insensitive' } },
+        { pppoeLogin: { contains: query.search, mode: 'insensitive' } },
       ];
     }
     const [data, total] = await Promise.all([
@@ -56,8 +58,22 @@ export class ClientsService {
 
   /** Só campos editáveis pelo usuário. */
   private clean(data: any, creating: boolean): Record<string, any> {
-    const out: Record<string, any> = pick(data, ['name', 'document', 'contract', 'email', 'phone', 'plan', 'isActive']);
+    const out: Record<string, any> = pick(data, ['name', 'document', 'contract', 'email', 'phone', 'plan', 'isActive', 'code', 'address', 'city', 'planPrice', 'dueDay', 'pppoeLogin']);
+    if (typeof out.pppoeLogin === 'string') out.pppoeLogin = out.pppoeLogin.trim() || null;
     if (creating && !String(out.name || '').trim()) throw new BadRequestException('Informe o nome do cliente');
+    if ('planPrice' in out) {
+      const raw = out.planPrice === null || out.planPrice === '' ? null : String(out.planPrice).replace(/[^\d,.-]/g, '');
+      // "149,90" ou "1.149,90" (padrão brasileiro) ou "149.90"
+      const normalized = raw === null ? null : raw.includes(',') ? raw.replace(/\./g, '').replace(',', '.') : raw;
+      const price = normalized === null ? null : Number(normalized);
+      if (price !== null && (!Number.isFinite(price) || price < 0)) throw new BadRequestException('Valor do plano inválido');
+      out.planPrice = price;
+    }
+    if ('dueDay' in out) {
+      const day = out.dueDay === null || out.dueDay === '' ? null : parseInt(String(out.dueDay), 10);
+      if (day !== null && !(day >= 1 && day <= 31)) throw new BadRequestException('Dia de vencimento deve ser entre 1 e 31');
+      out.dueDay = day;
+    }
     return out;
   }
 }

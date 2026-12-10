@@ -52,60 +52,66 @@ export class AlertsService {
     return alert;
   }
 
+  /**
+   * Margem para considerar um equipamento offline. O Inform periódico padrão é
+   * de 300 s; com limite de 5 min qualquer atraso de rede gerava alerta falso.
+   */
+  private offlineThresholdMs(): number {
+    const min = parseInt(process.env.DEVICE_OFFLINE_THRESHOLD_MIN || '15', 10);
+    return (Number.isFinite(min) && min > 0 ? min : 15) * 60 * 1000;
+  }
+
   @Cron('*/1 * * * *')
   async checkOfflineDevices() {
     const now = Date.now();
-    const fiveMinutesAgo = new Date(now - 5 * 60 * 1000);
-    const oneHourAgo = new Date(now - 60 * 60 * 1000);
-    const oneDayAgo = new Date(now - 24 * 60 * 60 * 1000);
+    // Nunca carregar Device.parameters aqui: a árvore tem MBs por equipamento e,
+    // multiplicada por centenas de alertas, estoura o limite de string do Prisma.
+    const deviceSelect = { id: true, serial: true, tenantId: true, lastContact: true, createdAt: true } as const;
 
+    // 1) Equipamentos que voltaram a falar com o ACS: resolve alertas de offline abertos.
+    const recovered = await this.prisma.alert.updateMany({
+      where: { type: 'DEVICE_OFFLINE', resolved: false, device: { status: 'ONLINE' } },
+      data: { resolved: true },
+    });
+    if (recovered.count) this.logger.log(`${recovered.count} alerta(s) de offline resolvido(s) — equipamento voltou`);
+
+    // 2) Equipamentos ONLINE sem contato além do limite → OFFLINE + um único alerta aberto.
     const offlineDevices = await this.prisma.device.findMany({
-      where: {
-        status: 'ONLINE',
-        lastContact: { lt: fiveMinutesAgo },
-      },
+      where: { status: 'ONLINE', lastContact: { lt: new Date(now - this.offlineThresholdMs()) } },
+      select: deviceSelect,
     });
 
     for (const device of offlineDevices) {
-      await this.prisma.device.update({
-        where: { id: device.id },
-        data: { status: 'OFFLINE' },
+      await this.prisma.device.update({ where: { id: device.id }, data: { status: 'OFFLINE' } });
+
+      const open = await this.prisma.alert.count({
+        where: { deviceId: device.id, type: 'DEVICE_OFFLINE', resolved: false },
       });
+      if (open) continue;
 
-      const lastContactTime = device.lastContact?.getTime() || 0;
-      const elapsed = now - lastContactTime;
-
-      const severity: AlertSeverity =
-        elapsed > 24 * 60 * 60 * 1000 ? 'CRITICAL'
-          : elapsed > 60 * 60 * 1000 ? 'WARNING'
-          : 'WARNING';
-
+      const elapsed = now - (device.lastContact?.getTime() || 0);
       await this.create({
         type: 'DEVICE_OFFLINE',
-        severity,
+        severity: elapsed > 24 * 60 * 60 * 1000 ? 'CRITICAL' : 'WARNING',
         title: `Device ${device.serial} went offline`,
-        message: `Last contact: ${device.lastContact}. Elapsed: ${Math.round(elapsed / 60000)} min`,
+        message: `Last contact: ${device.lastContact?.toISOString()}. Elapsed: ${Math.round(elapsed / 60000)} min`,
         deviceId: device.id,
         tenantId: device.tenantId,
       });
     }
 
-    // Escalate existing OFFLINE alerts based on elapsed time
-    const criticalThreshold = new Date(now - 24 * 60 * 60 * 1000);
-    const existingOfflineAlerts = await this.prisma.alert.findMany({
-      where: {
-        type: 'DEVICE_OFFLINE',
-        resolved: false,
-        severity: 'WARNING',
-        createdAt: { lt: criticalThreshold },
-      },
-      include: { device: true },
+    // 3) Escala para CRITICAL os alertas de offline com mais de 24h sem contato.
+    const dayAgo = now - 24 * 60 * 60 * 1000;
+    const toEscalate = await this.prisma.alert.findMany({
+      where: { type: 'DEVICE_OFFLINE', resolved: false, severity: 'WARNING', createdAt: { lt: new Date(dayAgo) } },
+      select: { id: true, createdAt: true, device: { select: { serial: true, lastContact: true } } },
+      take: 500,
     });
 
-    for (const alert of existingOfflineAlerts) {
+    for (const alert of toEscalate) {
       if (!alert.device) continue;
-      const elapsed = now - (alert.device.lastContact?.getTime() || alert.createdAt.getTime());
-      if (elapsed > 24 * 60 * 60 * 1000) {
+      const last = alert.device.lastContact?.getTime() || alert.createdAt.getTime();
+      if (last < dayAgo) {
         await this.prisma.alert.update({
           where: { id: alert.id },
           data: { severity: 'CRITICAL', title: `[CRITICAL] Device ${alert.device.serial} offline > 24h` },
@@ -114,18 +120,16 @@ export class AlertsService {
       }
     }
 
-    // Detect devices that never connected (created >30min ago, never had lastContact)
-    const neverConnectedThreshold = new Date(now - 30 * 60 * 1000);
+    // 4) Equipamentos cadastrados há >30 min que nunca conectaram.
     const neverConnected = await this.prisma.device.findMany({
-      where: {
-        lastContact: null,
-        createdAt: { lt: neverConnectedThreshold },
-      },
+      where: { lastContact: null, createdAt: { lt: new Date(now - 30 * 60 * 1000) } },
+      select: deviceSelect,
     });
 
     for (const device of neverConnected) {
       const existingAlert = await this.prisma.alert.findFirst({
         where: { deviceId: device.id, type: 'DEVICE_OFFLINE', resolved: false, message: { contains: 'never connected' } },
+        select: { id: true },
       });
       if (!existingAlert) {
         await this.create({
@@ -144,7 +148,7 @@ export class AlertsService {
   async checkOldFirmware() {
     const devices = await this.prisma.device.findMany({
       where: { firmware: { status: { not: 'LATEST' } } },
-      include: { firmware: true },
+      select: { id: true, serial: true, tenantId: true, firmwareVersion: true, firmware: { select: { status: true } } },
     });
 
     for (const device of devices) {

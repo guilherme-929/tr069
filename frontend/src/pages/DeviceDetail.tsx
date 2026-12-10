@@ -2,31 +2,20 @@ import { useState, useEffect, useMemo } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import api, { apiErrorMessage } from '../lib/api';
 import {
-  Search, Wifi, RefreshCw, Power, Download, Settings, ExternalLink, Eye, EyeOff, Save, Trash2, Radio, RadioTower,
-  Monitor, Signal, ChevronRight, ChevronDown, Database, ArrowLeft, RotateCcw, Zap, Clock, Router, Globe, Cpu,
+  Search, Wifi, RefreshCw, Power, Download, Settings, ExternalLink, Save, Trash2, Radio, RadioTower,
+  Monitor, Signal, ChevronRight, ChevronDown, Database, ArrowLeft, RotateCcw, Zap, Router,
 } from 'lucide-react';
 import { Button, Card, DeviceStatus, PageHeader, Spinner, Tabs } from '../components/ui';
 import { CommandList, PendingBanner, nextContact, useDeviceTasks } from '../components/CommandQueue';
 import { toast, confirmDialog } from '../stores/uiStore';
 import { useAuthStore } from '../stores/authStore';
-import { dateTime, relativeTime, taskLabel, uptime as fmtUptime } from '../lib/format';
+import { dateTime, taskLabel } from '../lib/format';
+import { CpeSnapshot } from '../lib/cpe';
+import DeviceSummary, { DeviceHistoryData } from '../components/device/DeviceSummary';
+import DeviceConnectivity from '../components/device/DeviceConnectivity';
+import DeviceHistory from '../components/device/DeviceHistory';
 
-type Tab = 'Visão Geral' | 'Comandos' | 'WiFi' | 'Rede' | 'Clientes' | 'Parâmetros' | 'Descoberta' | 'Logs';
-
-/** Mostra um segredo mascarado com botão para revelar. */
-function MaskedSecret({ value }: { value: string }) {
-  const [show, setShow] = useState(false);
-  if (!value || value === '-') return <span className="font-mono text-slate-400">—</span>;
-  return (
-    <span className="inline-flex items-center gap-1.5">
-      <span className="font-mono font-semibold text-slate-900 dark:text-white">{show ? value : '•'.repeat(10)}</span>
-      <button type="button" onClick={() => setShow(!show)} className="text-slate-400 hover:text-slate-700 dark:hover:text-white"
-        aria-label={show ? 'Ocultar senha' : 'Mostrar senha'}>
-        {show ? <EyeOff size={13} /> : <Eye size={13} />}
-      </button>
-    </span>
-  );
-}
+type Tab = 'Resumo' | 'Conectividade' | 'Histórico' | 'Comandos' | 'WiFi' | 'Rede' | 'Clientes' | 'Parâmetros' | 'Descoberta' | 'Logs';
 
 /** Avisos das abas reaproveitadas (antes eram alert()). */
 function notify(message: string) {
@@ -44,7 +33,7 @@ export default function DeviceDetail() {
 
   const [selected, setSelected] = useState<any>(null);
   const [notFound, setNotFound] = useState(false);
-  const [activeTab, setActiveTab] = useState<Tab>('Visão Geral');
+  const [activeTab, setActiveTab] = useState<Tab>('Resumo');
   const [actionLoading, setActionLoading] = useState<string | null>(null);
   const [showPassword] = useState(false);
   const [discoveryStatus, setDiscoveryStatus] = useState<any>(null);
@@ -57,6 +46,7 @@ export default function DeviceDetail() {
   const [expandedSections, setExpandedSections] = useState<Set<string>>(new Set());
   const [wifiSaving, setWifiSaving] = useState<string | null>(null);
   const [wifiSaveMsg, setWifiSaveMsg] = useState<string | null>(null);
+  const [history, setHistory] = useState<DeviceHistoryData | null>(null);
 
   const selectDevice = async (deviceId: string) => {
     try {
@@ -71,8 +61,10 @@ export default function DeviceDetail() {
     if (!id) return;
     setSelected(null);
     setNotFound(false);
-    setActiveTab('Visão Geral');
+    setActiveTab('Resumo');
     selectDevice(id);
+    setHistory(null);
+    api.get(`/metrics/devices/${id}`, { params: { days: 7 } }).then(({ data }) => setHistory(data)).catch(() => setHistory(null));
   }, [id]);
 
   // Recarrega o equipamento quando um comando termina
@@ -193,7 +185,7 @@ export default function DeviceDetail() {
   }, [activeTab, selected?.id, selected?.parameters]);
 
   useEffect(() => {
-    if (activeTab === 'Visão Geral' && selected) {
+    if (activeTab === 'Resumo' && selected) {
       setVirtualParamsLoading(true);
       setVirtualParams(null);
       api.get(`/devices/${selected.id}/virtual-params`)
@@ -203,14 +195,17 @@ export default function DeviceDetail() {
     }
   }, [activeTab, selected?.id]);
 
+  const loadHosts = () => {
+    if (!selected) return;
+    setConnectedDevicesLoading(true);
+    api.get(`/devices/${selected.id}/connected-devices`)
+      .then(({ data }) => setConnectedDevices(Array.isArray(data) ? data : []))
+      .catch(() => setConnectedDevices([]))
+      .finally(() => setConnectedDevicesLoading(false));
+  };
   useEffect(() => {
-    if ((activeTab === 'Visão Geral' || activeTab === 'Clientes') && selected) {
-      setConnectedDevicesLoading(true);
-      api.get(`/devices/${selected.id}/connected-devices`)
-        .then(({ data }) => setConnectedDevices(Array.isArray(data) ? data : []))
-        .catch(() => setConnectedDevices([]))
-        .finally(() => setConnectedDevicesLoading(false));
-    }
+    if ((activeTab === 'Resumo' || activeTab === 'Clientes') && selected) loadHosts();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab, selected?.id]);
 
 
@@ -231,29 +226,25 @@ export default function DeviceDetail() {
     for (const k of keys) if (p[k] !== undefined && p[k] !== '' && typeof p[k] !== 'object') return String(p[k]);
     return '';
   };
+  const snap = (selected.snapshot || {}) as CpeSnapshot;
   const wanIp = pv('InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ExternalIPAddress', 'InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANIPConnection.1.ExternalIPAddress') || selected.wanIp || selected.ipAddress;
-  const pppoe = pv('InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Username', 'Device.PPP.Interface.1.Username');
-  const rx = pv('InternetGatewayDevice.WANDevice.2.X_ZTE-COM_WANPONInterfaceConfig.RXPower', 'InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.RXPower');
-  // Coluna uptime é atualizada a cada Inform; o valor na árvore só quando ela é regravada
-  const upSeconds = selected.uptime || parseInt(pv('InternetGatewayDevice.DeviceInfo.UpTime', 'Device.DeviceInfo.UpTime') || '0', 10);
   const online = selected.status === 'ONLINE';
-
-  const summary = [
-    { icon: Clock, label: 'Último contato', value: relativeTime(selected.lastInform), title: dateTime(selected.lastInform) },
-    { icon: Zap, label: 'Ligado há', value: fmtUptime(upSeconds) },
-    { icon: Globe, label: 'IP WAN', value: wanIp || '—', mono: true },
-    { icon: Cpu, label: 'Firmware', value: selected.firmwareVersion || '—', mono: true },
-    ...(pppoe ? [{ icon: Router, label: 'Login PPPoE', value: pppoe, mono: true }] : []),
-    ...(rx ? [{ icon: Signal, label: 'Sinal óptico (RX)', value: `${rx} dBm`, mono: true }] : []),
-  ];
+  const client = selected.client;
+  const headerChips = [
+    { label: 'PPPoE', value: selected.pppoeLogin || snap.pppoe },
+    { label: 'IPv4', value: wanIp },
+    { label: 'Serial', value: selected.serial },
+  ].filter((c) => c.value);
 
   const TABS: { id: Tab; label: string; count?: number }[] = [
-    { id: 'Visão Geral', label: 'Visão geral' },
-    { id: 'Comandos', label: 'Comandos', count: tasks.active.length },
+    { id: 'Resumo', label: 'Resumo' },
+    { id: 'Conectividade', label: 'Conectividade' },
+    { id: 'Histórico', label: 'Histórico' },
     { id: 'WiFi', label: 'Wi-Fi' },
-    { id: 'Rede', label: 'Rede' },
-    { id: 'Clientes', label: 'Clientes conectados' },
+    { id: 'Clientes', label: 'Hosts conectados' },
+    { id: 'Comandos', label: 'Comandos', count: tasks.active.length },
     { id: 'Parâmetros', label: 'Parâmetros' },
+    { id: 'Rede', label: 'ACS / TR-069' },
     { id: 'Descoberta', label: 'Descoberta' },
     { id: 'Logs', label: 'Eventos' },
   ];
@@ -262,8 +253,20 @@ export default function DeviceDetail() {
     <div className="space-y-5">
       <PageHeader
         back={<Link to="/devices" className="inline-flex items-center gap-1 text-sm text-slate-500 hover:text-primary mb-2"><ArrowLeft size={14} /> Equipamentos</Link>}
-        title={<span className="font-mono">{selected.serial}</span>}
-        subtitle={<span className="inline-flex flex-wrap items-center gap-2"><DeviceStatus status={selected.status} /> {[selected.manufacturer, selected.modelName].filter(Boolean).join(' ')}{selected.client?.name ? ` · ${selected.client.name}` : ''}</span>}
+        title={client?.name ? client.name : <span className="font-mono">{selected.serial}</span>}
+        subtitle={
+          <span className="flex flex-col gap-1">
+            <span className="inline-flex flex-wrap items-center gap-2">
+              <DeviceStatus status={selected.status} />
+              {[[selected.manufacturer, selected.modelName].filter(Boolean).join(' '), client?.plan, client?.code && `cliente ${client.code}`].filter(Boolean).join(' · ')}
+            </span>
+            <span className="inline-flex flex-wrap gap-x-4 gap-y-1 text-xs">
+              {headerChips.map((c) => (
+                <span key={c.label}>{c.label} <strong className="font-mono text-slate-700 dark:text-slate-200">{c.value}</strong></span>
+              ))}
+            </span>
+          </span>
+        }
         actions={canOperate && (
           <>
             <Button icon={Power} onClick={reboot} loading={actionLoading === 'reboot'}>Reiniciar</Button>
@@ -278,179 +281,59 @@ export default function DeviceDetail() {
 
       <PendingBanner count={tasks.active.length} next={next} online={online} />
 
-      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
-        {summary.map((s) => (
-          <div key={s.label} className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-3" title={(s as any).title}>
-            <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-500 uppercase tracking-wider"><s.icon size={12} /> {s.label}</div>
-            <div className={`mt-1 text-sm font-semibold text-slate-900 dark:text-white truncate ${(s as any).mono ? 'font-mono' : ''}`}>{s.value}</div>
+      {selected.model && selected.model.homologationStatus !== 'APPROVED' && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 p-3 rounded-xl border border-warning/30 bg-warning/10 text-sm text-slate-700 dark:text-slate-300" role="status">
+          <span>
+            <strong>Modelo {selected.model.name} {selected.model.homologationStatus === 'REJECTED' ? 'reprovado' : 'ainda não homologado'}.</strong>{' '}
+            {selected.model.homologationStatus === 'IN_TESTING'
+              ? (selected.tags?.includes('homolog') ? 'Este equipamento é piloto e recebe provisionamento automático.' : 'Só equipamentos piloto recebem provisionamento automático.')
+              : 'O provisionamento automático está bloqueado para este equipamento.'}
+          </span>
+          <Link to="/models" className="font-semibold text-primary hover:underline">Abrir homologação</Link>
+        </div>
+      )}
+
+      {(() => {
+        // Modelo aprovado, mas para outros firmwares: este equipamento volta a exigir piloto.
+        const approved: string[] = Array.isArray(selected.model?.approvedFirmwares) ? selected.model.approvedFirmwares : [];
+        const norm = (v: unknown) => String(v ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+        if (selected.model?.homologationStatus !== 'APPROVED' || !approved.length || !selected.firmwareVersion) return null;
+        if (approved.some((v) => norm(v) === norm(selected.firmwareVersion))) return null;
+        const pilot = selected.tags?.includes('homolog');
+        return (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 p-3 rounded-xl border border-warning/30 bg-warning/10 text-sm text-slate-700 dark:text-slate-300" role="status">
+            <span>
+              <strong>Firmware <span className="font-mono">{selected.firmwareVersion}</span> não homologado</strong> para o modelo {selected.model.name}.{' '}
+              {pilot ? 'Este equipamento é piloto e recebe provisionamento automático.' : 'O provisionamento automático fica suspenso até um piloto validar esta versão.'}
+            </span>
+            <Link to="/models" className="font-semibold text-primary hover:underline">Abrir homologação</Link>
           </div>
-        ))}
-      </div>
+        );
+      })()}
 
       <Card padded={false}>
         <div className="px-3 pt-2"><Tabs<Tab> tabs={TABS} value={activeTab} onChange={setActiveTab} /></div>
         <div className="p-5 space-y-5">
           {activeTab === 'Comandos' && <CommandList active={tasks.active} recent={tasks.recent} onChanged={tasks.reload} />}
-            {activeTab === 'Visão Geral' && (
-              <>
-                {/* Tags */}
-                {selected.tags?.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {selected.tags.map((tag: string) => (
-                      <span key={String(tag)} className="text-[10px] font-bold bg-primary/10 text-primary px-2 py-0.5 rounded-full">{String(tag)}</span>
-                    ))}
-                  </div>
-                )}
-
-                {/* Key Metrics Cards */}
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                  {[
-                    { label: 'Último Inform', value: fmt(selected.lastInform) },
-                    ...(virtualParams ? Object.entries(virtualParams).map(([key, val]) => ({
-                      label: key,
-                      value: String(val ?? '-'),
-                    })) : []),
-                    { label: 'Serial', value: selected.serial },
-                    { label: 'Product Class', value: String((selected.parameters as any)?.['InternetGatewayDevice.DeviceInfo.ProductClass'] || (selected.parameters as any)?.['Device.DeviceInfo.ProductClass'] || '-') },
-                    { label: 'OUI', value: String(selected.oui || (selected.parameters as any)?.['InternetGatewayDevice.DeviceInfo.ManufacturerOUI'] || (selected.parameters as any)?.['Device.DeviceInfo.ManufacturerOUI'] || '-') },
-                    { label: 'Fabricante', value: String(selected.manufacturer || '-') },
-                    { label: 'Hardware', value: String(selected.model?.hwVersion || selected.hardwareVersion || '-') },
-                    { label: 'Software', value: String(selected.firmwareVersion || '-') },
-                  ].map(f => (
-                    <div key={f.label} className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-3">
-                      <div className="text-[9px] font-bold text-slate-400 uppercase tracking-wider mb-1">{f.label}</div>
-                      <div className="text-xs font-semibold text-slate-900 dark:text-white font-mono truncate">{f.value}</div>
-                    </div>
-                  ))}
-                </div>
-
-                {/* WiFi Section — only shown when data available */}
-                 {(() => {
-                   const p = selected.parameters as Record<string, string> || {};
-                   // Discover every WiFi instance the CPE actually exposes, by
-                   // scanning all namespaces (TR-098 WLANConfiguration.*, TR-181
-                   // Device.WiFi.SSID.* and the ZTE WIFI.* variant). Mirrors the
-                   // GenieACS behaviour of listing all radios with their state
-                   // (active/disabled) instead of only fixed instances 1 and 5.
-                    const instances = new Set<number>();
-                    const addInst = (prefix: string) => {
-                      Object.keys(p).forEach((k) => {
-                        const m = k.match(new RegExp('^' + prefix.replace(/[.*]/g, '\\$&') + '\\.(\\d+)\\.SSID$'));
-                        if (m) instances.add(parseInt(m[1], 10));
-                      });
-                    };
-                    addInst('InternetGatewayDevice.LANDevice.1.WLANConfiguration');
-                    addInst('InternetGatewayDevice.LANDevice.1.WIFI.SSID');
-                    addInst('Device.WiFi.SSID');
-                    if (instances.size === 0) return null;
-                    const sorted = Array.from(instances).sort((a, b) => a - b);
-                    const bandFor = (i: number): string => {
-                      const std = p[`InternetGatewayDevice.LANDevice.1.WLANConfiguration.${i}.Standard`]
-                        || p[`InternetGatewayDevice.LANDevice.1.WIFI.SSID.${i}.Standard`] || '';
-                      const freq = p[`InternetGatewayDevice.LANDevice.1.WLANConfiguration.${i}.X_ZTE-COM_OperatingFrequencyBand`]
-                        || p[`InternetGatewayDevice.LANDevice.1.WIFI.SSID.${i}.X_ZTE-COM_OperatingFrequencyBand`] || '';
-                      if (/5|ac|ax/.test(std) || /5\.?GHz/i.test(freq)) return '5GHz';
-                      if (/2\.?4/.test(freq) || /b,g|n/.test(std)) return '2.4GHz';
-                      return i === 1 ? '2.4GHz' : `${i}`;
-                    };
-                    const get = (i: number, ...keys: string[]) => {
-                      for (const k of keys) if (p[k] !== undefined && p[k] !== '') return p[k];
-                      return '-';
-                    };
-                     return (
-                       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                         {sorted.map((i) => {
-                           const enable = String(
-                             p[`InternetGatewayDevice.LANDevice.1.WLANConfiguration.${i}.Enable`]
-                             ?? p[`InternetGatewayDevice.LANDevice.1.WIFI.SSID.${i}.Enable`]
-                             ?? p[`Device.WiFi.SSID.${i}.Enable`]
-                             ?? ''
-                           );
-                           const active = enable === '1' || enable.toLowerCase() === 'true';
-                           // Overview only shows active WiFi interfaces.
-                           if (!active) return null;
-                           const ssid = get(i,
-                            `InternetGatewayDevice.LANDevice.1.WLANConfiguration.${i}.SSID`,
-                            `InternetGatewayDevice.LANDevice.1.WIFI.SSID.${i}.SSID`,
-                            `InternetGatewayDevice.LANDevice.1.WIFI.AccessPoint.${i}.SSID`,
-                            `Device.WiFi.SSID.${i}.SSID`);
-                          const pass = get(i,
-                             `InternetGatewayDevice.LANDevice.1.WLANConfiguration.${i}.KeyPassphrase`,
-                             `InternetGatewayDevice.LANDevice.1.WIFI.AccessPoint.${i}.Security.KeyPassphrase`,
-                             `Device.WiFi.AccessPoint.${i}.Security.KeyPassphrase`,
-                             `Device.WiFi.AccessPoint.${i}.Security.X_TP_PreSharedKey`);
-                          const ch = get(i,
-                            `InternetGatewayDevice.LANDevice.1.WLANConfiguration.${i}.Channel`,
-                            `InternetGatewayDevice.LANDevice.1.WIFI.SSID.${i}.Channel`);
-                          const sta = get(i,
-                            `InternetGatewayDevice.LANDevice.1.WLANConfiguration.${i}.Status`,
-                            `InternetGatewayDevice.LANDevice.1.WIFI.SSID.${i}.Status`);
-                          const assoc = get(i,
-                            `InternetGatewayDevice.LANDevice.1.WLANConfiguration.${i}.TotalAssociations`);
-                          return (
-                            <div key={i}>
-                              <section>
-                                <h4 className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-3">
-                                  <Wifi size={13} className="inline mr-1.5 -mt-0.5" />
-                                  Wi-Fi {bandFor(i)} (instância {i})
-                                  <span className={`inline ml-2 px-1.5 py-0.5 rounded text-[9px] font-bold ${active ? 'bg-success/15 text-success' : 'bg-slate-200 text-slate-500'}`}>
-                                    {active ? 'ATIVO' : 'DESATIVADO'}
-                                  </span>
-                                </h4>
-                                <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-2">
-                                  <div className="flex justify-between text-xs"><span className="text-slate-500">SSID</span><span className="font-mono font-semibold text-slate-900 dark:text-white">{ssid}</span></div>
-                                  <div className="flex justify-between text-xs"><span className="text-slate-500">Senha</span><MaskedSecret value={pass} /></div>
-                                  <div className="flex justify-between text-xs"><span className="text-slate-500">Canal</span><span className="font-mono font-semibold text-slate-900 dark:text-white">{ch}</span></div>
-                                  <div className="flex justify-between text-xs"><span className="text-slate-500">Status</span><span className="font-mono font-semibold text-slate-900 dark:text-white">{sta}</span></div>
-                                  <div className="flex justify-between text-xs"><span className="text-slate-500">Clientes Conectados</span><span className="font-mono font-semibold text-slate-900 dark:text-white">{assoc}</span></div>
-                                </div>
-                              </section>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    );
-                 })()}
-
-                {/* LAN Hosts */}
-                <section>
-                  <h4 className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-3">Dispositivos na rede local</h4>
-                  <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
-                    <table className="w-full text-xs">
-                      <thead>
-                        <tr className="bg-slate-50 dark:bg-slate-800/50 border-b border-slate-200 dark:border-slate-700">
-                          <th className="text-left px-3 py-2 font-bold text-slate-500 text-[10px] uppercase">Nome</th>
-                          <th className="text-left px-3 py-2 font-bold text-slate-500 text-[10px] uppercase">IP</th>
-                          <th className="text-left px-3 py-2 font-bold text-slate-500 text-[10px] uppercase">MAC</th>
-                          <th className="text-left px-3 py-2 font-bold text-slate-500 text-[10px] uppercase">Interface</th>
-                          <th className="text-left px-3 py-2 font-bold text-slate-500 text-[10px] uppercase">Ativo</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {connectedDevices.length > 0 ? connectedDevices.map((cd: any, i: number) => (
-                          <tr key={i} className="border-b border-slate-100 dark:border-slate-800/50 last:border-0">
-                            <td className="px-3 py-2 font-semibold text-slate-900 dark:text-white">{String(cd.hostname || cd.name || '-')}</td>
-                            <td className="px-3 py-2 font-mono text-slate-600 dark:text-slate-400">{String(cd.ip || '-')}</td>
-                            <td className="px-3 py-2 font-mono text-slate-600 dark:text-slate-400">{String(cd.mac || '-')}</td>
-                            <td className="px-3 py-2">{String(cd.interface || (cd.isWireless !== undefined ? (cd.isWireless ? 'WiFi' : 'LAN') : '-'))}</td>
-                            <td className="px-3 py-2">
-                              <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${cd.active !== false ? 'bg-success/10 text-success' : 'bg-slate-100 text-slate-400'}`}>
-                                {cd.active !== false ? 'Ativo' : 'Inativo'}
-                              </span>
-                            </td>
-                          </tr>
-                        )) : (
-                          <tr><td colSpan={5} className="px-3 py-4 text-center text-slate-400 italic">
-                            {connectedDevicesLoading ? 'Carregando...' : 'Nenhum dispositivo encontrado'}
-                          </td></tr>
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
-                </section>
-
-              </>
+            {activeTab === 'Resumo' && (
+              <DeviceSummary
+                device={selected}
+                history={history}
+                hosts={connectedDevices}
+                hostsLoading={connectedDevicesLoading}
+                onRefreshHosts={loadHosts}
+                onOpenTab={(t) => setActiveTab(t)}
+                canOperate={canOperate}
+                onClientChange={(c) => setSelected((prev: any) => ({ ...prev, client: c, clientMatch: c ? null : prev.clientMatch }))}
+                virtualParams={virtualParams}
+              />
             )}
+
+            {activeTab === 'Conectividade' && (
+              <DeviceConnectivity device={selected} onRead={canOperate ? fetchAll : undefined} reading={actionLoading === 'fetch-all'} />
+            )}
+
+            {activeTab === 'Histórico' && <DeviceHistory deviceId={selected.id} initial={history} />}
 
             {activeTab === 'Parâmetros' && (
               <section>

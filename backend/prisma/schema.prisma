@@ -137,6 +137,12 @@ model Device {
   connectionRequestPassword String?
   acsPublicUrlOverride   String?
   acsDeviceId     String?      @unique // _id do device no GenieACS (OUI-ProductClass-Serial)
+  // Retrato normalizado da última leitura (sinal óptico, tráfego, hosts, Wi-Fi, PPPoE).
+  // Pequeno, para a lista e o painel não precisarem carregar a árvore de parâmetros.
+  snapshot        Json?
+  snapshotAt      DateTime?
+  rxPower         Float?       // dBm, cópia do snapshot para filtrar/agrupar por SQL
+  pppoeLogin      String?
   createdAt       DateTime     @default(now())
   updatedAt       DateTime     @updatedAt
 
@@ -150,6 +156,7 @@ model Device {
   logs     Log[]
   alerts   Alert[]
   executions ScriptExecution[]
+  metricSamples DeviceMetric[]
 
   @@index([tenantId])
   @@index([serial])
@@ -157,6 +164,29 @@ model Device {
   @@index([status])
   @@index([modelId])
   @@index([clientId])
+  @@index([pppoeLogin])
+}
+
+/// Uma linha por equipamento a cada coleta (15 min): base do histórico de 7/30 dias.
+model DeviceMetric {
+  id          BigInt   @id @default(autoincrement())
+  deviceId    String
+  tenantId    String
+  createdAt   DateTime @default(now())
+  online      Boolean
+  rxPower     Float?   // dBm
+  txPower     Float?   // dBm
+  temperature Float?   // °C
+  bytesIn     BigInt?  // contador bruto da WAN (download)
+  bytesOut    BigInt?  // contador bruto da WAN (upload)
+  hosts       Int?
+  hostsWifi   Int?
+  uptime      Int?
+
+  device Device @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@index([deviceId, createdAt])
+  @@index([tenantId, createdAt])
 }
 
 model DeviceModel {
@@ -174,6 +204,11 @@ model DeviceModel {
   homologationNotes  String?
   homologatedAt      DateTime?
   homologatedBy      String?
+  oui                String?  // OUI IEEE do fabricante (ex.: 3C6AD2)
+  hardwareModelName  String?  // Device.DeviceInfo.ModelName (pode diferir do ProductClass)
+  capabilities       Json?    // perfil detectado: caminhos de Wi-Fi, PPP, WAN, hosts…
+  catalogSource      String?  // AUTO (detectado), MANUAL, IMPORT (catálogo importado)
+  approvedFirmwares  Json?    // versões de firmware validadas na aprovação; outra versão volta a exigir piloto
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
@@ -296,6 +331,12 @@ model Client {
   email       String?
   phone       String?
   plan        String?
+  code        String?  // código do cliente no ERP / sistema do provedor
+  planPrice   Float?   // valor mensal do plano (R$)
+  dueDay      Int?     // dia de vencimento
+  address     String?
+  city        String?
+  pppoeLogin  String?  // vincula automaticamente o CPE que usa este login
   isActive    Boolean  @default(true)
   tenantId    String
   createdAt   DateTime @default(now())
@@ -306,6 +347,7 @@ model Client {
 
   @@index([tenantId])
   @@index([document])
+  @@index([pppoeLogin])
 }
 
 model Alert {
