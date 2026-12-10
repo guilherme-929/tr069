@@ -178,12 +178,19 @@ export class DevicesService {
       this.logger.warn(`Não foi possível remover ${device.serial} do GenieACS: ${err.message}`);
     }
 
-    await this.prisma.session.deleteMany({ where: { deviceId: id } });
-    await this.prisma.task.deleteMany({ where: { deviceId: id } });
-    await this.prisma.event.deleteMany({ where: { deviceId: id } });
-    await this.prisma.log.deleteMany({ where: { OR: [{ entityId: id }, { deviceId: id }] } });
-    await this.prisma.alert.deleteMany({ where: { deviceId: id } });
-    await this.prisma.device.delete({ where: { id } });
+    // Tudo que referencia o equipamento sai junto, numa transação: se algo
+    // falhar, nada fica pela metade. (ScriptExecution faltava aqui e a chave
+    // estrangeira impedia excluir qualquer CPE que já tivesse rodado um script.)
+    await this.prisma.$transaction([
+      this.prisma.scriptExecution.deleteMany({ where: { deviceId: id } }),
+      this.prisma.session.deleteMany({ where: { deviceId: id } }),
+      this.prisma.task.deleteMany({ where: { deviceId: id } }),
+      this.prisma.event.deleteMany({ where: { deviceId: id } }),
+      this.prisma.log.deleteMany({ where: { OR: [{ entityId: id }, { deviceId: id }] } }),
+      this.prisma.alert.deleteMany({ where: { deviceId: id } }),
+      this.prisma.deviceMetric.deleteMany({ where: { deviceId: id } }),
+      this.prisma.device.delete({ where: { id } }),
+    ]);
 
     return { message: 'Device removed' };
   }
