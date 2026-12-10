@@ -737,26 +737,26 @@ export default function DeviceDetail() {
                                            try {
                                              const { data: t } = await api.get(`/tasks/${taskId}`);
                                              if (t.status === 'COMPLETED') {
-                                               setWifiSaveMsg(`Wi-Fi ${!enabled ? 'ativado' : 'desativado'}!`);
+                                               toast.success(`Wi-Fi WLAN ${idx} ${!enabled ? 'ativado' : 'desativado'}`);
                                                clearInterval(poll);
                                                setWifiSaving(null);
                                                selectDevice(selected.id);
                                              } else if (t.status === 'FAILED') {
-                                               setWifiSaveMsg(`Falha ao ${!enabled ? 'ativar' : 'desativar'} o Wi-Fi: ` + (t.error || 'erro desconhecido'));
+                                               toast.error(`Falha ao ${!enabled ? 'ativar' : 'desativar'} o Wi-Fi: ${t.error || 'erro desconhecido'}`);
                                                clearInterval(poll);
                                                setWifiSaving(null);
                                              } else {
                                                setWifiSaveMsg(t.status === 'IN_PROGRESS' ? 'Enviado ao ACS. Aguardando o próximo contato do equipamento...' : 'Na fila...');
                                              }
                                            } catch { clearInterval(poll); setWifiSaving(null); }
-                                           if (++attempts > 160) { clearInterval(poll); setWifiSaving(null); setWifiSaveMsg('O equipamento ainda não aplicou. Acompanhe na aba Comandos.'); }
+                                           if (++attempts > 160) { clearInterval(poll); setWifiSaving(null); toast.info('O equipamento ainda não aplicou o Wi-Fi. Acompanhe na aba Comandos.'); }
                                          }, 3000);
                                        } else {
                                          setTimeout(() => { setWifiSaving(null); selectDevice(selected.id); }, 2000);
                                        }
                                      } catch (err: any) {
-                                       setWifiSaveMsg('Erro: ' + (err.response?.data?.message || err.message));
-                                       setTimeout(() => setWifiSaving(null), 3000);
+                                       toast.error(apiErrorMessage(err, 'Não foi possível enviar a alteração do Wi-Fi'));
+                                       setWifiSaving(null);
                                      }
                                    }}
                                    disabled={wifiSaving?.startsWith('toggle-')}
@@ -775,6 +775,7 @@ export default function DeviceDetail() {
                                  <label className="text-[10px] font-bold text-slate-400 uppercase block">Nome da rede (SSID)</label>
                                  <input
                                    type="text"
+                                   key={`ssid-${ssid}`}
                                    defaultValue={ssid}
                                    id={`wifi-ssid-${idx}`}
                                    className="w-full px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-mono focus:ring-2 focus:ring-primary/20 outline-none"
@@ -785,7 +786,9 @@ export default function DeviceDetail() {
                                  <div className="relative">
                                    <input
                                      type={showPassword ? 'text' : 'password'}
+                                     key={`pw-${password}`}
                                      defaultValue={password}
+                                     placeholder={password ? undefined : 'em branco = manter a atual'}
                                      id={`wifi-password-${idx}`}
                                      className="w-full pr-7 px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-mono focus:ring-2 focus:ring-primary/20 outline-none"
                                    />
@@ -810,11 +813,12 @@ export default function DeviceDetail() {
                                    onClick={async () => {
                                      const sid = (document.getElementById(`wifi-ssid-${idx}`) as HTMLInputElement).value;
                                      const pw = (document.getElementById(`wifi-password-${idx}`) as HTMLInputElement).value;
-                                     if (!sid || !pw) { notify('Preencha o nome da rede e a senha'); return; }
+                                     if (!sid.trim()) { notify('Informe o nome da rede'); return; }
+                                     if (pw && (pw.length < 8 || pw.length > 63)) { notify('A senha deve ter de 8 a 63 caracteres'); return; }
                                      setWifiSaving(idx);
                                      setWifiSaveMsg(null);
                                      try {
-                                       const { data } = await api.post(`/devices/${selected.id}/wifi`, { ssid: sid, password: pw, instance: Number(idx) });
+                                       const { data } = await api.post(`/devices/${selected.id}/wifi`, { ssid: sid, ...(pw && { password: pw }), instance: Number(idx) });
                                        setWifiSaveMsg('Enviado. Aguardando o equipamento aplicar — pode levar alguns minutos (acompanhe em Comandos).');
                                        const taskId = data.task?.id;
                                        if (taskId) {
@@ -823,26 +827,26 @@ export default function DeviceDetail() {
                                            try {
                                              const { data: t } = await api.get(`/tasks/${taskId}`);
                                              if (t.status === 'COMPLETED') {
-                                               setWifiSaveMsg('Aplicado com sucesso!');
+                                               toast.success(`Wi-Fi WLAN ${idx} aplicado no equipamento`);
                                                clearInterval(poll);
                                                setWifiSaving(null);
                                                selectDevice(selected.id);
                                              } else if (t.status === 'FAILED') {
-                                               setWifiSaveMsg('Falhou: ' + (t.error || 'erro desconhecido'));
+                                               toast.error(`O equipamento recusou a alteração do Wi-Fi: ${t.error || 'erro desconhecido'}`);
                                                clearInterval(poll);
                                                setWifiSaving(null);
                                              } else {
                                                setWifiSaveMsg(t.status === 'IN_PROGRESS' ? 'Enviado ao ACS. Aguardando o próximo contato do equipamento...' : 'Na fila...');
                                              }
                                            } catch { clearInterval(poll); setWifiSaving(null); }
-                                           if (++attempts > 160) { clearInterval(poll); setWifiSaving(null); setWifiSaveMsg('O equipamento ainda não aplicou. Acompanhe na aba Comandos.'); }
+                                           if (++attempts > 160) { clearInterval(poll); setWifiSaving(null); toast.info('O equipamento ainda não aplicou o Wi-Fi. Acompanhe na aba Comandos.'); }
                                          }, 3000);
                                        } else {
                                          setTimeout(() => { setWifiSaving(null); selectDevice(selected.id); }, 2000);
                                        }
                                      } catch (err: any) {
-                                       setWifiSaveMsg('Erro: ' + (err.response?.data?.message || err.message));
-                                       setTimeout(() => setWifiSaving(null), 3000);
+                                       toast.error(apiErrorMessage(err, 'Não foi possível enviar a alteração do Wi-Fi'));
+                                       setWifiSaving(null);
                                      }
                                    }}
                                    disabled={wifiSaving === idx}
@@ -875,7 +879,7 @@ export default function DeviceDetail() {
                                </div>
                              </div>
 
-                             {wifiSaving === idx && wifiSaveMsg && (
+                             {(wifiSaving === idx || wifiSaving === `toggle-${idx}`) && wifiSaveMsg && (
                                <div className="mt-2 p-1.5 bg-slate-100 dark:bg-slate-800 rounded text-[10px] text-warning font-medium">
                                  {wifiSaveMsg}
                                </div>

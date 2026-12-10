@@ -1263,17 +1263,22 @@ export class CwmpService {
 
   async handleSetWiFiConfig(
     deviceId: string,
-    params: { ssid: string; password: string; instance?: number },
+    params: { ssid: string; password?: string; instance?: number },
   ): Promise<any> {
     const device = await this.prisma.device.findUnique({ where: { id: deviceId } });
     if (!device) throw new Error('Device not found');
+
+    // Senha em branco = manter a atual (muitas CPEs não devolvem a senha na
+    // leitura, então o campo chega vazio quando só o nome da rede muda).
+    const newPassword = String(params.password ?? '');
+    const changePassword = newPassword.length > 0;
 
     // Cap the instance at the TR-098 maximum of 8 (GenieACS scans the same
     // range; the CPE omits instances it does not implement). Instance 5 is a
     // valid 5GHz radio on many ZTE CPEs, so we must NOT clamp it to the
     // DeviceSummary "WiFi:N" value.
     const instance = Math.min(Math.max(parseInt(String(params.instance ?? 1), 10) || 1, 1), 8);
-    const inputError = validateSsid(params.ssid) || validateWifiPassword(params.password);
+    const inputError = validateSsid(params.ssid) || (changePassword ? validateWifiPassword(newPassword) : null);
     if (inputError) throw new BadRequestException(inputError);
 
     const currentParams = (device.parameters as Record<string, string>) || {};
@@ -1312,23 +1317,23 @@ export class CwmpService {
         { name: `InternetGatewayDevice.LANDevice.1.WIFI.SSID.${instance}.Enable`, value: '1' },
       ];
       if (currentParams[`InternetGatewayDevice.LANDevice.1.WIFI.AccessPoint.${instance}.Security.KeyPassphrase`] !== undefined) {
-        wifiParams.push({ name: `InternetGatewayDevice.LANDevice.1.WIFI.AccessPoint.${instance}.Security.KeyPassphrase`, value: params.password });
+        wifiParams.push({ name: `InternetGatewayDevice.LANDevice.1.WIFI.AccessPoint.${instance}.Security.KeyPassphrase`, value: newPassword });
       }
       if (currentParams[`InternetGatewayDevice.LANDevice.1.WLANConfiguration.${instance}.KeyPassphrase`] !== undefined || instHasWLAN) {
-        wifiParams.push({ name: `InternetGatewayDevice.LANDevice.1.WLANConfiguration.${instance}.KeyPassphrase`, value: params.password });
+        wifiParams.push({ name: `InternetGatewayDevice.LANDevice.1.WLANConfiguration.${instance}.KeyPassphrase`, value: newPassword });
       }
     } else if (instHasTR181) {
       wifiParams = [
         { name: `Device.WiFi.SSID.${instance}.SSID`, value: params.ssid },
         { name: `Device.WiFi.SSID.${instance}.Enable`, value: '1' },
-        { name: `Device.WiFi.AccessPoint.${instance}.Security.KeyPassphrase`, value: params.password },
-        ...(isTPLink ? [{ name: `Device.WiFi.AccessPoint.${instance}.Security.X_TP_PreSharedKey`, value: params.password }] : []),
+        { name: `Device.WiFi.AccessPoint.${instance}.Security.KeyPassphrase`, value: newPassword },
+        ...(isTPLink ? [{ name: `Device.WiFi.AccessPoint.${instance}.Security.X_TP_PreSharedKey`, value: newPassword }] : []),
         { name: `Device.WiFi.AccessPoint.${instance}.Enable`, value: '1' },
       ];
     } else if (instHasWLAN) {
       wifiParams = [
         { name: `InternetGatewayDevice.LANDevice.1.WLANConfiguration.${instance}.SSID`, value: params.ssid },
-        { name: `InternetGatewayDevice.LANDevice.1.WLANConfiguration.${instance}.KeyPassphrase`, value: params.password },
+        { name: `InternetGatewayDevice.LANDevice.1.WLANConfiguration.${instance}.KeyPassphrase`, value: newPassword },
         { name: `InternetGatewayDevice.LANDevice.1.WLANConfiguration.${instance}.Enable`, value: '1' },
       ];
     } else {
@@ -1338,19 +1343,19 @@ export class CwmpService {
       if (useZTE) {
         wifiParams = [
           { name: `InternetGatewayDevice.LANDevice.1.WLANConfiguration.${instance}.SSID`, value: params.ssid },
-          { name: `InternetGatewayDevice.LANDevice.1.WLANConfiguration.${instance}.KeyPassphrase`, value: params.password },
+          { name: `InternetGatewayDevice.LANDevice.1.WLANConfiguration.${instance}.KeyPassphrase`, value: newPassword },
           { name: `InternetGatewayDevice.LANDevice.1.WLANConfiguration.${instance}.Enable`, value: '1' },
         ];
       } else if (useTR181) {
         wifiParams = [
           { name: `Device.WiFi.SSID.${instance}.SSID`, value: params.ssid },
-          { name: `Device.WiFi.AccessPoint.${instance}.Security.KeyPassphrase`, value: params.password },
-          ...(isTPLink ? [{ name: `Device.WiFi.AccessPoint.${instance}.Security.X_TP_PreSharedKey`, value: params.password }] : []),
+          { name: `Device.WiFi.AccessPoint.${instance}.Security.KeyPassphrase`, value: newPassword },
+          ...(isTPLink ? [{ name: `Device.WiFi.AccessPoint.${instance}.Security.X_TP_PreSharedKey`, value: newPassword }] : []),
         ];
       } else {
         wifiParams = [
           { name: `InternetGatewayDevice.LANDevice.1.WLANConfiguration.${instance}.SSID`, value: params.ssid },
-          { name: `InternetGatewayDevice.LANDevice.1.WLANConfiguration.${instance}.KeyPassphrase`, value: params.password },
+          { name: `InternetGatewayDevice.LANDevice.1.WLANConfiguration.${instance}.KeyPassphrase`, value: newPassword },
         ];
       }
     }
@@ -1359,9 +1364,19 @@ export class CwmpService {
     // que existem e são graváveis neste equipamento, e ao menos um campo de senha.
     const network = wifiNetworkForInstance(currentParams, instance);
     wifiParams = remapAccessPoint(wifiParams, instance, network);
+    const isPasswordPath = (n: string) => /(KeyPassphrase|PreSharedKey)$/.test(n);
+    if (changePassword) {
+      // O caminho da senha varia por fabricante (ex.: Huawei usa
+      // WLANConfiguration.{i}.PreSharedKey.1.KeyPassphrase): usa o que o perfil achou.
+      if (network?.passwordPath && !wifiParams.some((w) => w.name === network.passwordPath)) {
+        wifiParams.push({ name: network.passwordPath, value: newPassword });
+      }
+    } else {
+      wifiParams = wifiParams.filter((w) => !isPasswordPath(w.name));
+    }
     const guard = guardWrites(currentParams, wifiParams, { optional: (n) => !/\.SSID$/.test(n) });
     if (guard.errors.length) throw new BadRequestException(`Alteração recusada: ${guard.errors.join('; ')}`);
-    if (guard.verified && !guard.writes.some((w) => /(KeyPassphrase|PreSharedKey)$/.test(w.name))) {
+    if (changePassword && guard.verified && !guard.writes.some((w) => isPasswordPath(w.name))) {
       throw new BadRequestException('Alteração recusada: nenhum campo de senha gravável foi encontrado para esta rede');
     }
     if (guard.dropped.length) this.logger.log(`[WIFI] ${device.serial}: ignorados (inexistentes ou somente leitura): ${guard.dropped.join(', ')}`);

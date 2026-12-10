@@ -33,6 +33,14 @@ const LIGHT_PROJECTION = [
   'InternetGatewayDevice.LANDevice.1.Hosts.HostNumberOfEntries', 'InternetGatewayDevice.LANDevice.1.WLANConfiguration',
   'Device.Hosts.HostNumberOfEntries', 'Device.WiFi.AccessPoint', 'Device.WiFi.SSID',
 ];
+/**
+ * Configuração de Wi-Fi vem na leitura leve só para o snapshot (SSID/canal).
+ * Não é gravada em `parameters` nessa leitura: o GenieACS ainda tem o valor
+ * antigo enquanto uma alteração está na fila, e regravar desfaria na tela o
+ * SSID/senha que o usuário acabou de enviar. A leitura completa (após a
+ * tarefa concluir) atualiza esses caminhos.
+ */
+const LIGHT_SNAPSHOT_ONLY_RE = /\.WLANConfiguration\.|^Device\.WiFi\./;
 const SYNC_OVERLAP_MS = 2 * 60_000;
 const TASK_TTL_MS = parseInt(process.env.GENIEACS_TASK_TTL_MIN || '1440', 10) * 60_000;
 
@@ -217,12 +225,15 @@ export class GenieacsBridgeService implements OnModuleInit {
 
     // Só o que mudou (UpTime, sinal óptico e contadores mudam sempre e não
     // justificam regravar a árvore: vão para o snapshot, abaixo)
+    const persisted = mode === 'full'
+      ? flat.leaves
+      : Object.fromEntries(Object.entries(flat.leaves).filter(([path]) => !LIGHT_SNAPSHOT_ONLY_RE.test(path)));
     const changed: Record<string, string> = {};
-    for (const [path, leaf] of Object.entries(flat.leaves)) {
+    for (const [path, leaf] of Object.entries(persisted)) {
       if (current[path] === undefined || String(current[path]) !== leaf.value) changed[path] = leaf.value;
     }
     const significant = Object.keys(changed).filter((k) => !/\.UpTime$/.test(k) && !METRIC_PATH_RE.test(k));
-    const newLeaves = Object.keys(flat.leaves).filter((p) => !(discovered._values && p in discovered._values));
+    const newLeaves = Object.keys(persisted).filter((p) => !(discovered._values && p in discovered._values));
 
     const columns: Record<string, any> = {
       lastInform,
