@@ -181,14 +181,24 @@ function optical(p: Params): Pick<CpeSnapshot, 'rx' | 'tx' | 'temperature' | 'vo
     // Temperatura, tensão e corrente às vezes ficam num subobjeto vizinho (…Transceiver, …X_TP_…)
     const root = obj.split('.').slice(0, 4).join('.');
     const near = [obj, ...objs.filter((o) => o !== obj && o.startsWith(root))];
-    const pick = (leaves: string[]) => near.map((o) => pickIn(o, leaves)).find((v) => v !== undefined);
+    // Primeiro valor que converte: alguns firmwares deixam o campo padrão em 0
+    // (ex.: TP-Link TransmitOpticalLevel=0) e informam o real no objeto próprio.
+    const pick = <T>(leaves: string[], conv: (raw: any, m: boolean) => T | undefined): T | undefined => {
+      for (const o of near) {
+        for (const l of leaves) {
+          const v = conv(pickIn(o, [l]), o.startsWith('Device.Optical.') && !o.includes('.X_'));
+          if (v !== undefined) return v;
+        }
+      }
+      return undefined;
+    };
     return {
       rx,
       rxPath: pathIn(obj, RX_LEAVES),
-      tx: toDbm(pick(TX_LEAVES), milli),
-      temperature: toCelsius(pick(TEMP_LEAVES)),
-      voltage: toVolts(pick(VOLT_LEAVES)),
-      biasCurrent: toMilliAmps(pick(BIAS_LEAVES)),
+      tx: pick(TX_LEAVES, toDbm),
+      temperature: pick(TEMP_LEAVES, toCelsius),
+      voltage: pick(VOLT_LEAVES, toVolts),
+      biasCurrent: pick(BIAS_LEAVES, toMilliAmps),
     };
   }
   return {};

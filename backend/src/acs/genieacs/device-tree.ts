@@ -55,14 +55,37 @@ export function flattenDevice(doc: any): FlatTree {
   return { leaves, objects };
 }
 
-/** Raiz do modelo de dados do device: "Device" (TR-181) ou "InternetGatewayDevice" (TR-098). */
+/** Momento mais recente em que o equipamento informou parâmetros de Inform nesta raiz. */
+function informStamp(root: any): number {
+  let best = 0;
+  for (const node of [root?.DeviceInfo?.SoftwareVersion, root?.DeviceInfo?.HardwareVersion,
+    root?.ManagementServer?.ConnectionRequestURL, root?.ManagementServer?.ParameterKey]) {
+    const t = node?._timestamp ? Date.parse(node._timestamp) : NaN;
+    if (Number.isFinite(t) && t > best) best = t;
+  }
+  return best;
+}
+
+/**
+ * Raiz do modelo de dados do device: "Device" (TR-181) ou "InternetGatewayDevice" (TR-098).
+ *
+ * Alguns equipamentos (ex.: TP-Link XX535) respondem nas duas raízes, e o
+ * GenieACS pode guardar pedaços das duas. A raiz verdadeira é a que o
+ * equipamento usa no Inform: os parâmetros de Inform dela são renovados a cada
+ * contato, então têm o timestamp mais recente.
+ */
 export function detectRoot(doc: any): 'Device' | 'InternetGatewayDevice' | null {
-  // A raiz verdadeira é a que tem DeviceInfo; um nó vazio da outra raiz pode
-  // existir no GenieACS por leituras antigas que pediram as duas.
-  if (doc?.InternetGatewayDevice?.DeviceInfo) return 'InternetGatewayDevice';
-  if (doc?.Device?.DeviceInfo) return 'Device';
-  if (doc?.InternetGatewayDevice) return 'InternetGatewayDevice';
-  if (doc?.Device) return 'Device';
+  const igd = doc?.InternetGatewayDevice;
+  const dev = doc?.Device;
+  if (igd && dev) {
+    const ti = informStamp(igd);
+    const td = informStamp(dev);
+    if (ti !== td) return ti > td ? 'InternetGatewayDevice' : 'Device';
+    if (igd.DeviceInfo && !dev.DeviceInfo) return 'InternetGatewayDevice';
+    if (dev.DeviceInfo && !igd.DeviceInfo) return 'Device';
+  }
+  if (igd) return 'InternetGatewayDevice';
+  if (dev) return 'Device';
   return null;
 }
 

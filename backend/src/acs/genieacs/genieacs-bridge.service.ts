@@ -86,7 +86,7 @@ export class GenieacsBridgeService implements OnModuleInit {
   private async rootOf(deviceId: string, acsDeviceId: string): Promise<'Device' | 'InternetGatewayDevice' | null> {
     const cached = this.rootCache.get(acsDeviceId);
     if (cached) return cached;
-    const doc = await this.nbi.getDevice(acsDeviceId, ['_id', 'InternetGatewayDevice.DeviceInfo.SoftwareVersion', 'Device.DeviceInfo.SoftwareVersion']);
+    const doc = await this.nbi.getDevice(acsDeviceId, ['_id', ...['InternetGatewayDevice', 'Device'].flatMap((r) => [`${r}.DeviceInfo.SoftwareVersion`, `${r}.DeviceInfo.HardwareVersion`, `${r}.ManagementServer.ConnectionRequestURL`, `${r}.ManagementServer.ParameterKey`])]);
     const root = detectRoot(doc);
     if (root) this.rootCache.set(acsDeviceId, root);
     return root;
