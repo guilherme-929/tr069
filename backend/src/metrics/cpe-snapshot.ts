@@ -31,6 +31,8 @@ export interface CpeSnapshot {
   wanStatus?: string;
   /** Leitura mais recente entre os valores medidos (ISO). */
   readAt?: string;
+  /** Quando o roteador informou o sinal óptico exibido (ISO). */
+  opticalAt?: string;
 }
 
 type Params = Record<string, any>;
@@ -152,7 +154,7 @@ const TEMP_LEAVES = ['Temperature', 'TransceiverTemperature', 'OpticalTemperatur
 const VOLT_LEAVES = ['SupplyVoltage', 'SupplyVottage', 'Voltage', 'Vcc'];
 const BIAS_LEAVES = ['BiasCurrent', 'Bias', 'TxBias', 'LaserBias'];
 
-function optical(p: Params): Pick<CpeSnapshot, 'rx' | 'tx' | 'temperature' | 'voltage' | 'biasCurrent'> {
+function optical(p: Params): Pick<CpeSnapshot, 'rx' | 'tx' | 'temperature' | 'voltage' | 'biasCurrent'> & { rxPath?: string } {
   const byObj = new Map<string, string[]>();
   for (const k of Object.keys(p)) {
     const obj = k.slice(0, k.lastIndexOf('.'));
@@ -161,16 +163,16 @@ function optical(p: Params): Pick<CpeSnapshot, 'rx' | 'tx' | 'temperature' | 'vo
     byObj.get(obj)!.push(k.slice(obj.length + 1));
   }
   /** Valor da folha, com ou sem prefixo de fabricante (X_TP_Temperature, X_HW_RxPower…). */
-  const pickIn = (obj: string, leaves: string[]) => {
+  const pathIn = (obj: string, leaves: string[]) => {
     const names = byObj.get(obj) || [];
     for (const l of leaves) {
-      const exact = p[`${obj}.${l}`];
-      if (str(exact) !== '') return exact;
+      if (str(p[`${obj}.${l}`]) !== '') return `${obj}.${l}`;
       const vendor = names.find((n) => new RegExp(`^X_[A-Za-z0-9-]+_${l}$`, 'i').test(n) || n.toLowerCase() === l.toLowerCase());
-      if (vendor && str(p[`${obj}.${vendor}`]) !== '') return p[`${obj}.${vendor}`];
+      if (vendor && str(p[`${obj}.${vendor}`]) !== '') return `${obj}.${vendor}`;
     }
     return undefined;
   };
+  const pickIn = (obj: string, leaves: string[]) => { const at = pathIn(obj, leaves); return at ? p[at] : undefined; };
   const objs = [...byObj.keys()].sort();
   for (const obj of objs) {
     const milli = obj.startsWith('Device.Optical.');
@@ -182,6 +184,7 @@ function optical(p: Params): Pick<CpeSnapshot, 'rx' | 'tx' | 'temperature' | 'vo
     const pick = (leaves: string[]) => near.map((o) => pickIn(o, leaves)).find((v) => v !== undefined);
     return {
       rx,
+      rxPath: pathIn(obj, RX_LEAVES),
       tx: toDbm(pick(TX_LEAVES), milli),
       temperature: toCelsius(pick(TEMP_LEAVES)),
       voltage: toVolts(pick(VOLT_LEAVES)),
@@ -286,8 +289,11 @@ export function buildSnapshot(params: Params, timestamps: Record<string, string 
   const perBand = wifiClientsByBand(p, profile.wifi);
   const w24 = profile.primaryWifi['2.4GHz'];
   const w5 = profile.primaryWifi['5GHz'];
+  const { rxPath, ...opt } = optical(p);
+  const rxStamp = rxPath ? Date.parse(timestamps[rxPath] || '') : NaN;
   const snap: CpeSnapshot = {
-    ...optical(p),
+    ...opt,
+    opticalAt: Number.isFinite(rxStamp) ? new Date(rxStamp).toISOString() : undefined,
     bytesIn: t.in,
     bytesOut: t.out,
     hosts: hostsRaw,

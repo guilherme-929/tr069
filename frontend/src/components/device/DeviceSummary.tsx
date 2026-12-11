@@ -114,7 +114,16 @@ export default function DeviceSummary({
                   </p>
                 </>
               )}
-              {snap.readAt && <p className="text-[11px] text-slate-400 mt-auto pt-2">Leitura {relativeTime(snap.readAt)}</p>}
+              {(() => {
+                const at = snap.opticalAt || snap.readAt;
+                if (!at) return null;
+                const old = Date.now() - new Date(at).getTime() > 2 * 60 * 60 * 1000;
+                return (
+                  <p className={`text-[11px] mt-auto pt-2 ${old ? 'text-warning font-semibold' : 'text-slate-400'}`} title={dateTime(at)}>
+                    Sinal lido pelo roteador {relativeTime(at)}{old && ' · valor antigo, use “Ler do CPE” para atualizar'}
+                  </p>
+                );
+              })()}
             </>
           )}
         </Panel>

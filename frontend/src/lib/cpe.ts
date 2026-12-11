@@ -10,7 +10,7 @@ export interface CpeSnapshot {
   rx?: number; tx?: number; temperature?: number; voltage?: number; biasCurrent?: number;
   bytesIn?: number; bytesOut?: number; hosts?: number; hostsWifi?: number; wifi24?: number; wifi5?: number; wifi6?: number;
   ssid24?: string; ssid5?: string; channel24?: number; channel5?: number;
-  pppoe?: string; wanStatus?: string; readAt?: string;
+  pppoe?: string; wanStatus?: string; readAt?: string; opticalAt?: string;
 }
 
 const str = (v: any): string => (v === null || v === undefined || typeof v === 'object' ? '' : String(v).trim());
