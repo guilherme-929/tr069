@@ -10,6 +10,7 @@ import ClientCard from './ClientCard';
 import { HostIcon } from './DeviceHosts';
 import { Panel, Row, RxGauge, Tile } from './parts';
 import WifiBands from './WifiBands';
+import WifiSignals from './WifiSignals';
 
 export interface DeviceHistoryData {
   days: number;
@@ -217,6 +218,9 @@ export default function DeviceSummary({
 
       {/* ------------------------------------------ Clientes Wi-Fi por banda */}
       <WifiBands hosts={hosts} snapshot={snap} history={history} ssid24={snap.ssid24} ssid5={snap.ssid5} />
+
+      {/* ------------------------------------ Piores e melhores sinais Wi-Fi */}
+      <WifiSignals hosts={hosts} onOpenHosts={() => onOpenTab('Clientes')} />
 
       {/* --------------------------------------------------- Últimos N dias */}
       <Panel title={`Últimos ${history?.days ?? 7} dias`} actions={
