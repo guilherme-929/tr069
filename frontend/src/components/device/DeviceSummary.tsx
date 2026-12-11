@@ -7,6 +7,7 @@ import {
   CpeSnapshot, bytes, dbm, duration, lanPorts, mainWan, rxQuality, seriesColors, wanConnections, wifiNetworks,
 } from '../../lib/cpe';
 import ClientCard from './ClientCard';
+import { HostIcon } from './DeviceHosts';
 import { Panel, Row, RxGauge, Tile } from './parts';
 
 export interface DeviceHistoryData {
@@ -57,8 +58,10 @@ export default function DeviceSummary({
   const oui = device.oui || p[`${root}.DeviceInfo.ManufacturerOUI`];
 
   const rxSeries = (history?.samples || []).filter((s) => s.rx !== null);
-  const wifiHosts = hosts.filter((h) => h.isWireless === true || /wi-?fi|wlan|802\.11/i.test(String(h.interface || h.interfaceType || ''))).length;
-  const hostCount = hosts.length || snap.hosts || 0;
+  const activeHosts = hosts.filter((h) => h.active !== false);
+  const wifiHosts = activeHosts.filter((h) => h.connection === 'wifi' || h.isWireless === true).length;
+  const cableHosts = activeHosts.filter((h) => h.connection === 'cable').length;
+  const hostCount = activeHosts.length || snap.hosts || 0;
 
   return (
     <div className="space-y-4">
@@ -188,15 +191,19 @@ export default function DeviceSummary({
         <Panel title="Hosts conectados" actions={<Button size="sm" variant="ghost" icon={RefreshCw} loading={hostsLoading} onClick={onRefreshHosts}>Atualizar</Button>}>
           <p className="text-3xl font-black tabular-nums text-slate-900 dark:text-white">{hostCount}</p>
           <p className="text-xs text-slate-500">
-            {hosts.length ? `Wi-Fi ${wifiHosts} · Cabo ${hosts.length - wifiHosts}` : snap.hostsWifi !== undefined ? `Wi-Fi ${snap.hostsWifi}` : ''}
+            {activeHosts.length ? `Wi-Fi ${wifiHosts} · Cabo ${cableHosts}` : snap.hostsWifi !== undefined ? `Wi-Fi ${snap.hostsWifi}` : ''}
           </p>
-          {hosts.length === 0 ? (
+          {activeHosts.length === 0 ? (
             <p className="text-sm text-slate-500 mt-3">Nenhum host ativo na última leitura.</p>
           ) : (
             <ul className="mt-3 divide-y divide-slate-100 dark:divide-slate-800">
-              {hosts.slice(0, 5).map((h, i) => (
-                <li key={String(h.mac || i)} className="flex justify-between gap-3 py-1.5 text-sm">
-                  <span className="truncate text-slate-900 dark:text-white">{String(h.hostname || h.name || h.mac || '—')}</span>
+              {activeHosts.slice(0, 5).map((h, i) => (
+                <li key={String(h.mac || i)} className="flex items-center gap-2.5 py-1.5 text-sm">
+                  <HostIcon kind={h.kind || 'unknown'} className="w-7 h-7" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-slate-900 dark:text-white">{String(h.label || h.name || h.mac || '—')}</span>
+                    <span className="block truncate text-[11px] text-slate-500">{[h.connection === 'wifi' ? ['Wi-Fi', h.band].filter(Boolean).join(' ') : h.connection === 'cable' ? 'Cabo' : null, h.vendor].filter(Boolean).join(' · ')}</span>
+                  </span>
                   <span className="font-mono text-xs text-slate-500">{String(h.ip || '')}</span>
                 </li>
               ))}

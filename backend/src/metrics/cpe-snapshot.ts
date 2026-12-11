@@ -67,6 +67,17 @@ export const COLLECT_PATHS = [
   'Device.WiFi.AccessPoint.*.AssociatedDeviceNumberOfEntries',
 ];
 
+/**
+ * Tabelas de aparelhos conectados, relidas uma vez por janela de coleta:
+ * a lista de instâncias (quem entrou/saiu) e os valores de cada uma.
+ */
+export const COLLECT_TABLES = [
+  'InternetGatewayDevice.LANDevice.*.Hosts.Host.*',
+  'InternetGatewayDevice.LANDevice.*.WLANConfiguration.*.AssociatedDevice.*',
+  'Device.Hosts.Host.*',
+  'Device.WiFi.AccessPoint.*.AssociatedDevice.*',
+];
+
 function str(v: any): string {
   if (v === null || v === undefined || typeof v === 'object') return '';
   return String(v).trim();

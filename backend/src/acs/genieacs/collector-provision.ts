@@ -1,4 +1,4 @@
-import { COLLECT_PATHS } from '../../metrics/cpe-snapshot';
+import { COLLECT_PATHS, COLLECT_TABLES } from '../../metrics/cpe-snapshot';
 
 /** Nome do provision e do preset no GenieACS (gerenciados pelo sistema). */
 export const COLLECTOR_NAME = 'sistema-coleta';
@@ -18,10 +18,16 @@ export function collectorScript(): string {
   const ms = collectorIntervalMinutes() * 60_000;
   return [
     '// Gerenciado pelo sistema: alterações feitas aqui são sobrescritas.',
-    '// Mantém atualizados sinal óptico, tráfego da WAN e hosts para o histórico.',
+    '// Mantém atualizados sinal óptico, tráfego da WAN, hosts e clientes Wi-Fi.',
     `const janela = Date.now(${ms});`,
     `const caminhos = ${JSON.stringify(COLLECT_PATHS, null, 2)};`,
     'for (const caminho of caminhos) declare(caminho, {value: janela});',
+    `const tabelas = ${JSON.stringify(COLLECT_TABLES, null, 2)};`,
+    '// Hosts e clientes Wi-Fi: quem entrou/saiu e os dados de cada um',
+    'for (const tabela of tabelas) {',
+    '  declare(tabela, {path: janela});',
+    "  declare(tabela + '.*', {value: janela});",
+    '}',
     '',
   ].join('\n');
 }

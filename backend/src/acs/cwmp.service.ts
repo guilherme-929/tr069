@@ -1,4 +1,6 @@
-import { BadRequestException, Injectable, Logger, Inject, forwardRef } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, Inject, NotFoundException, forwardRef } from '@nestjs/common';
+import { buildConnectedHosts, ConnectedHost, hostRefreshObjects } from './connected-hosts';
+import { OuiService } from '../models/oui.service';
 import { ModelCatalogService } from '../models/model-catalog.service';
 import { evaluateGate, isFirmwareApproved } from '../models/homologation-gate';
 import { guardWrites, remapAccessPoint, validateSsid, validateWifiPassword, wifiNetworkForInstance } from './write-guard';
@@ -35,6 +37,7 @@ export class CwmpService {
     private configService: ConfigService,
     @Inject(forwardRef(() => DevicesService)) private devicesService: DevicesService,
     private modelCatalog: ModelCatalogService,
+    private oui: OuiService,
   ) {}
 
   private async resolveTenantId(): Promise<string> {
@@ -1927,145 +1930,35 @@ export class CwmpService {
     };
   }
 
-  async handleGetConnectedDevices(deviceId: string): Promise<any> {
+  async handleGetConnectedDevices(deviceId: string): Promise<ConnectedHost[]> {
     const device = await this.prisma.device.findUnique({ where: { id: deviceId } });
-    if (!device) throw new Error('Device not found');
-
+    if (!device) throw new NotFoundException('Device not found');
     const params = (device.parameters as Record<string, any>) || {};
+    const hosts = buildConnectedHosts(params, (mac) => this.oui.lookup(mac));
+    // Nada em cache ainda: pede ao roteador a tabela de hosts (uma vez; a fila descarta duplicados)
+    if (hosts.length === 0) await this.handleRefreshConnectedDevices(deviceId).catch(() => undefined);
+    return hosts;
+  }
 
-    const str = (v: any): string => {
-      if (typeof v === 'string') return v;
-      if (v && typeof v === 'object') {
-        // CPE XML values often arrive as {@xsi:type: "xsd:string", $: "actual-value"}
-        return (v as any).$ || (v as any)._value || (v as any).value || String(v);
-      }
-      return '';
-    };
-
-    const connectedDevices: any[] = [];
-
-    // Detect namespace from cached params to determine where to look
-    const hasWLAN = Object.keys(params).some((k) =>
-      k.startsWith('InternetGatewayDevice.LANDevice.1.WLANConfiguration.'),
-    );
-    const hasTR181_AP = Object.keys(params).some((k) =>
-      k.startsWith('Device.WiFi.AccessPoint.'),
-    );
-
-    // Para cada WLANConfiguration (TR-098) — até 8 instâncias
-    for (let wlan = 1; wlan <= 8; wlan++) {
-      let devIndex = 1;
-      while (true) {
-        const basePath = `InternetGatewayDevice.LANDevice.1.WLANConfiguration.${wlan}.AssociatedDevice.${devIndex}`;
-        const mac = str(params[`${basePath}.AssociatedDeviceMACAddress`]);
-        if (!mac) break;
-
-        connectedDevices.push({
-          interface: `WLAN.${wlan}`,
-          mac,
-          name: str(params[`${basePath}.X_ZTE-COM_AssociatedDeviceName`]),
-          ip: str(params[`${basePath}.AssociatedDeviceIPAddress`]),
-          rssi: parseInt(str(params[`${basePath}.AssociatedDeviceRssi`])) || 0,
-          snr: parseInt(str(params[`${basePath}.X_ZTE-COM_WLAN_SNR`])) || 0,
-          noise: parseInt(str(params[`${basePath}.X_ZTE-COM_WLAN_Noise`])) || 0,
-          bandwidth: str(params[`${basePath}.AssociatedDeviceBandWidth`]),
-          txRate: parseInt(str(params[`${basePath}.X_ZTE-COM_TXRate`])) || 0,
-          rxRate: parseInt(str(params[`${basePath}.X_ZTE-COM_RXRate`])) || 0,
-          bytesReceived: parseInt(str(params[`${basePath}.X_ZTE-COM_WLAN_BytesReceived`])) || 0,
-          bytesSend: parseInt(str(params[`${basePath}.X_ZTE-COM_WLAN_BytesSend`])) || 0,
-          stayTime: str(params[`${basePath}.X_ZTE-COM_StayTime`]),
-          radio: str(params[`${basePath}.X_ZTE-COM_WLAN_Radio`]),
-          clientMode: str(params[`${basePath}.X_ZTE-COM_WLAN_ClientMode`]),
-          clientChannelWidth: str(params[`${basePath}.X_ZTE-COM_WLAN_ClientChannelWidth`]),
-          signalStrength: parseInt(str(params[`${basePath}.X_ZTE-COM_SignalStrength`])) || 0,
-        });
-        devIndex++;
-      }
-    }
-
-    // Para cada AccessPoint (TR-181) — até 16 instâncias (TP-Link XX530v etc.)
-    for (let ap = 1; ap <= 16; ap++) {
-      let devIndex = 1;
-      while (true) {
-        const basePath = `Device.WiFi.AccessPoint.${ap}.AssociatedDevice.${devIndex}`;
-        const mac = str(params[`${basePath}.AssociatedDeviceMACAddress`]);
-        if (!mac) break;
-
-        connectedDevices.push({
-          interface: `AP.${ap}`,
-          mac,
-          name: str(params[`${basePath}.X_TP_HostName`]) || str(params[`${basePath}.X_ZTE-COM_AssociatedDeviceName`]),
-          ip: str(params[`${basePath}.AssociatedDeviceIPAddress`]),
-          rssi: parseInt(str(params[`${basePath}.AssociatedDeviceRSSI`]) || str(params[`${basePath}.AssociatedDeviceRssi`])) || 0,
-          snr: 0,
-          noise: 0,
-          bandwidth: str(params[`${basePath}.AssociatedDeviceBandwidth`] || params[`${basePath}.AssociatedDeviceBandWidth`]),
-          txRate: parseInt(str(params[`${basePath}.X_TP_TXRate`] || params[`${basePath}.X_TP_TxRate`] || params[`${basePath}.X_ZTE-COM_TXRate`])) || 0,
-          rxRate: parseInt(str(params[`${basePath}.X_TP_RXRate`] || params[`${basePath}.X_TP_RxRate`] || params[`${basePath}.X_ZTE-COM_RXRate`])) || 0,
-          bytesReceived: 0,
-          bytesSend: 0,
-          stayTime: str(params[`${basePath}.AssociatedDeviceLastDataTransmitTime`] || params[`${basePath}.X_ZTE-COM_StayTime`]),
-          radio: str(params[`${basePath}.AssociatedDeviceOperatingFrequencyBand`]),
-          clientMode: '',
-          clientChannelWidth: '',
-          signalStrength: 0,
-        });
-        devIndex++;
-      }
-    }
-
-    if (connectedDevices.length === 0) {
-      const hasWiFiParams = Object.keys(params).some((k) =>
-        k.includes('WiFi.SSID') || k.includes('WLANConfiguration') || k.includes('.WIFI.'),
-      );
-      const hasAccessPoint = Object.keys(params).some((k) =>
-        k.includes('AccessPoint.'),
-      );
-      if (hasWiFiParams || hasAccessPoint) {
-        const apCount = hasTR181_AP ? 16 : 8;
-        const hostPaths: string[] = [];
-        for (let ap = 1; ap <= apCount; ap++) {
-          for (let c = 1; c <= 4; c++) {
-            hostPaths.push(
-              `Device.WiFi.AccessPoint.${ap}.AssociatedDevice.${c}.AssociatedDeviceMACAddress`,
-              `Device.WiFi.AccessPoint.${ap}.AssociatedDevice.${c}.AssociatedDeviceIPAddress`,
-              `Device.WiFi.AccessPoint.${ap}.AssociatedDevice.${c}.X_TP_HostName`,
-              `InternetGatewayDevice.LANDevice.1.WLANConfiguration.${ap}.AssociatedDevice.${c}.AssociatedDeviceMACAddress`,
-              `InternetGatewayDevice.LANDevice.1.WLANConfiguration.${ap}.AssociatedDevice.${c}.AssociatedDeviceIPAddress`,
-            );
-          }
-        }
-        const pendingCount = await this.prisma.task.count({
-          where: { deviceId: device.id, type: 'GetParameterValues', status: 'PENDING' },
-        });
-        if (pendingCount < 30) {
-          const chunkSize = 20;
-          for (let i = 0; i < hostPaths.length; i += chunkSize) {
-            const chunk = hostPaths.slice(i, i + chunkSize);
-            await this.prisma.task.create({
-              data: {
-                deviceId: device.id,
-                type: 'GetParameterValues',
-                status: 'PENDING',
-                payload: { names: chunk },
-                tenantId: device.tenantId,
-              },
-            });
-          }
-          await this.prisma.log.create({
-            data: {
-              action: 'CONNECTED_DEVICES',
-              entity: 'DEVICE',
-              entityId: device.id,
-              detail: `No cached hosts found; queued tasks to fetch from ${device.serial}`,
-              tenantId: device.tenantId,
-            },
-          });
-        }
-      }
-    }
-
-    return connectedDevices;
+  /** Pede ao roteador para reler a tabela de hosts e os clientes Wi-Fi associados. */
+  async handleRefreshConnectedDevices(deviceId: string): Promise<{ task: any; objects: string[] }> {
+    const device = await this.prisma.device.findUnique({ where: { id: deviceId } });
+    if (!device) throw new NotFoundException('Device not found');
+    const objects = hostRefreshObjects((device.parameters as Record<string, any>) || {});
+    const existing = await this.prisma.task.findFirst({
+      where: { deviceId, type: 'GetParameterValues', status: { in: ['PENDING', 'IN_PROGRESS'] }, payload: { path: ['source'], equals: 'hosts' } },
+    });
+    if (existing) return { task: existing, objects };
+    const task = await this.prisma.task.create({
+      data: {
+        deviceId,
+        type: 'GetParameterValues',
+        status: 'PENDING',
+        payload: { names: objects, source: 'hosts' },
+        tenantId: device.tenantId,
+      },
+    });
+    return { task, objects };
   }
 
   async handleDiscover(deviceId: string): Promise<any> {

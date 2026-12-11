@@ -183,6 +183,14 @@ export class AcsController {
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.ADMIN, Role.TECHNICIAN)
+  @Post('api/devices/:id/connected-devices/refresh')
+  refreshConnectedDevices(@Param('id') id: string) {
+    return this.cwmpService.handleRefreshConnectedDevices(id);
+  }
+
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.ADMIN, Role.TECHNICIAN)
   @Get('api/devices/:id/discover/status')
   discoverStatus(@Param('id') id: string) {
     return this.cwmpService.handleGetDiscoveryStatus(id);

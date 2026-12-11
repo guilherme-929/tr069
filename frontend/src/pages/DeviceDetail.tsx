@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import api, { apiErrorMessage } from '../lib/api';
 import {
   Search, Wifi, RefreshCw, Power, Download, Settings, ExternalLink, Save, Trash2, Radio, RadioTower,
-  Monitor, Signal, ChevronRight, ChevronDown, Database, ArrowLeft, RotateCcw, Zap, Router,
+  ChevronRight, ChevronDown, Database, ArrowLeft, RotateCcw, Zap, Router,
 } from 'lucide-react';
 import { Button, Card, DeviceStatus, PageHeader, Spinner, Tabs } from '../components/ui';
 import { CommandList, PendingBanner, nextContact, useDeviceTasks } from '../components/CommandQueue';
@@ -14,6 +14,7 @@ import { CpeSnapshot } from '../lib/cpe';
 import DeviceSummary, { DeviceHistoryData } from '../components/device/DeviceSummary';
 import DeviceConnectivity from '../components/device/DeviceConnectivity';
 import DeviceHistory from '../components/device/DeviceHistory';
+import DeviceHosts, { ConnectedHost } from '../components/device/DeviceHosts';
 
 type Tab = 'Resumo' | 'Conectividade' | 'Histórico' | 'Comandos' | 'WiFi' | 'Rede' | 'Clientes' | 'Parâmetros' | 'Descoberta' | 'Logs';
 
@@ -39,7 +40,8 @@ export default function DeviceDetail() {
   const [discoveryStatus, setDiscoveryStatus] = useState<any>(null);
   const [discoveryPolling, setDiscoveryPolling] = useState<any>(null);
   const [virtualParams, setVirtualParams] = useState<any>(null);
-  const [connectedDevices, setConnectedDevices] = useState<any[]>([]);
+  const [connectedDevices, setConnectedDevices] = useState<ConnectedHost[]>([]);
+  const [hostsRefreshing, setHostsRefreshing] = useState(false);
   const [, setVirtualParamsLoading] = useState(false);
   const [connectedDevicesLoading, setConnectedDevicesLoading] = useState(false);
   const [paramSearch, setParamSearch] = useState('');
@@ -202,6 +204,26 @@ export default function DeviceDetail() {
       .then(({ data }) => setConnectedDevices(Array.isArray(data) ? data : []))
       .catch(() => setConnectedDevices([]))
       .finally(() => setConnectedDevicesLoading(false));
+  };
+  /** Pede ao roteador a lista atual e recarrega quando a leitura terminar. */
+  const refreshHosts = async () => {
+    if (!selected) return;
+    setHostsRefreshing(true);
+    try {
+      const { data } = await api.post(`/devices/${selected.id}/connected-devices/refresh`, {});
+      const taskId = data.task?.id;
+      for (let i = 0; taskId && i < 40; i++) {
+        await new Promise((r) => setTimeout(r, 4000));
+        const { data: t } = await api.get(`/tasks/${taskId}`);
+        if (t.status === 'COMPLETED') { loadHosts(); toast.success('Lista de aparelhos atualizada pelo roteador'); return; }
+        if (t.status === 'FAILED' || t.status === 'CANCELLED') { toast.error(`O roteador não respondeu à consulta: ${t.error || t.status}`); return; }
+      }
+      toast.info('O roteador ainda não respondeu. A lista atualiza quando ele se conectar (acompanhe em Comandos).');
+    } catch (err) {
+      toast.error(apiErrorMessage(err, 'Não foi possível consultar o roteador'));
+    } finally {
+      setHostsRefreshing(false);
+    }
   };
   useEffect(() => {
     if ((activeTab === 'Resumo' || activeTab === 'Clientes') && selected) loadHosts();
@@ -999,64 +1021,8 @@ export default function DeviceDetail() {
             )}
 
             {activeTab === 'Clientes' && (
-              <section>
-                <div className="flex items-center justify-between mb-3">
-                  <h4 className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Clientes conectados</h4>
-                  <button
-                    onClick={async () => {
-                      try {
-                        const { data } = await api.post(`/devices/${selected.id}/discover`);
-                        notify(data.message);
-                      } catch (err: any) {
-                        notify(err.response?.data?.message || 'Não foi possível iniciar a descoberta');
-                      }
-                    }}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border border-slate-200 hover:bg-slate-50"
-                  >
-                    <RadioTower size={13} /> Atualizar lista
-                  </button>
-                </div>
-                {connectedDevicesLoading ? (
-                  <p className="text-sm text-slate-400 italic">Carregando...</p>
-                ) : connectedDevices.length === 0 ? (
-                  <div className="p-6 text-center">
-                    <Monitor size={32} className="mx-auto text-slate-300 mb-2" />
-                    <p className="text-sm text-slate-400">Nenhum cliente conectado encontrado.</p>
-                    <p className="text-xs text-slate-400 mt-1">Clique em "Atualizar lista" para consultar o equipamento.</p>
-                  </div>
-                ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left">
-                      <thead>
-                        <tr className="border-b border-slate-100 dark:border-slate-800">
-                          {['Nome', 'MAC', 'Sinal (RSSI)', 'SNR', 'Taxa TX', 'Taxa RX', 'IP', 'Visto por último'].map(h => (
-                            <th key={h} className="px-2 py-2 text-[10px] font-bold text-slate-400 uppercase whitespace-nowrap">{h}</th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-50 dark:divide-slate-800/50">
-                        {connectedDevices.map((client: any, i: number) => (
-                          <tr key={String(client.mac || i)} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors">
-                            <td className="px-2 py-2 text-xs font-semibold text-slate-900 dark:text-white truncate max-w-[120px]">{String(client.name || client.hostname || '-')}</td>
-                            <td className="px-2 py-2 text-xs font-mono font-bold text-slate-900 dark:text-white">{String(client.mac || client.MACAddress || '-')}</td>
-                            <td className="px-2 py-2">
-                              <div className="flex items-center gap-1.5">
-                                {!!(client.rssi || client.RSSI) ? <Signal size={12} className={Number(client.rssi || client.RSSI) > -60 ? 'text-success' : Number(client.rssi || client.RSSI) > -75 ? 'text-warning' : 'text-danger'} /> : null}
-                                <span className="text-xs font-mono text-slate-600 dark:text-slate-400">{String(client.rssi || client.RSSI || '-')}</span>
-                              </div>
-                            </td>
-                            <td className="px-2 py-2 text-xs font-mono text-slate-500">{String(client.snr || client.SNR || '-')}</td>
-                            <td className="px-2 py-2 text-xs font-mono text-slate-500">{String(client.txRate || client.TXRate || '-')}</td>
-                            <td className="px-2 py-2 text-xs font-mono text-slate-500">{String(client.rxRate || client.RXRate || '-')}</td>
-                            <td className="px-2 py-2 text-xs font-mono text-slate-500">{String(client.ip || client.IPAddress || '-')}</td>
-                            <td className="px-2 py-2 text-xs text-slate-400">{String(client.lastSeen || client.LastSeen || '-')}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </section>
+              <DeviceHosts hosts={connectedDevices} loading={connectedDevicesLoading} refreshing={hostsRefreshing}
+                onRefresh={canOperate ? refreshHosts : undefined} />
             )}
 
             {activeTab === 'Logs' && (

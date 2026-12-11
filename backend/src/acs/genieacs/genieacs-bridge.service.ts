@@ -30,8 +30,8 @@ const LIGHT_PROJECTION = [
   'InternetGatewayDevice.DeviceInfo', 'Device.DeviceInfo',
   'InternetGatewayDevice.ManagementServer', 'Device.ManagementServer',
   'InternetGatewayDevice.WANDevice', 'Device.IP.Interface', 'Device.PPP.Interface', 'Device.Optical',
-  'InternetGatewayDevice.LANDevice.1.Hosts.HostNumberOfEntries', 'InternetGatewayDevice.LANDevice.1.WLANConfiguration',
-  'Device.Hosts.HostNumberOfEntries', 'Device.WiFi.AccessPoint', 'Device.WiFi.SSID',
+  'InternetGatewayDevice.LANDevice.1.Hosts', 'InternetGatewayDevice.LANDevice.1.WLANConfiguration',
+  'Device.Hosts', 'Device.WiFi.AccessPoint', 'Device.WiFi.SSID',
 ];
 /**
  * Configuração de Wi-Fi vem na leitura leve só para o snapshot (SSID/canal).
@@ -40,7 +40,28 @@ const LIGHT_PROJECTION = [
  * SSID/senha que o usuário acabou de enviar. A leitura completa (após a
  * tarefa concluir) atualiza esses caminhos.
  */
-const LIGHT_SNAPSHOT_ONLY_RE = /\.WLANConfiguration\.|^Device\.WiFi\./;
+const LIGHT_SNAPSHOT_ONLY_RE = /^(?!.*\.AssociatedDevice\.)(?:.*\.WLANConfiguration\.|Device\.WiFi\.)/;
+
+/**
+ * Tabelas de aparelhos conectados (hosts e clientes Wi-Fi). Quando um aparelho
+ * sai da rede, a instância some do GenieACS; sem esta limpeza ela ficaria para
+ * sempre em `parameters` (a sincronização só acrescenta/atualiza).
+ */
+const HOST_TABLE_PARENT_RE = /^(InternetGatewayDevice\.LANDevice\.\d+\.Hosts|Device\.Hosts|InternetGatewayDevice\.LANDevice\.\d+\.WLANConfiguration\.\d+|Device\.WiFi\.AccessPoint\.\d+)\./;
+const HOST_TABLE_ROW_RE = /^(InternetGatewayDevice\.LANDevice\.\d+\.Hosts|Device\.Hosts|InternetGatewayDevice\.LANDevice\.\d+\.WLANConfiguration\.\d+|Device\.WiFi\.AccessPoint\.\d+)\.(?:Host|AssociatedDevice)\.\d+\./;
+
+function staleHostRows(current: Record<string, any>, leaves: Record<string, unknown>): string[] {
+  const fetched = new Set<string>();
+  for (const k of Object.keys(leaves)) {
+    const m = k.match(HOST_TABLE_PARENT_RE);
+    if (m) fetched.add(m[1]);
+  }
+  if (fetched.size === 0) return [];
+  return Object.keys(current).filter((k) => {
+    const m = k.match(HOST_TABLE_ROW_RE);
+    return !!m && fetched.has(m[1]) && !(k in leaves);
+  });
+}
 const SYNC_OVERLAP_MS = 2 * 60_000;
 const TASK_TTL_MS = parseInt(process.env.GENIEACS_TASK_TTL_MIN || '1440', 10) * 60_000;
 
@@ -245,7 +266,8 @@ export class GenieacsBridgeService implements OnModuleInit {
     const crUrl = flat.leaves['Device.ManagementServer.ConnectionRequestURL']?.value || flat.leaves['InternetGatewayDevice.ManagementServer.ConnectionRequestURL']?.value;
     if (crUrl && crUrl !== device.connectionRequestUrl) columns.connectionRequestUrl = crUrl;
 
-    const rewrite = mode === 'full' || significant.length > 0 || newLeaves.length > 0;
+    const stale = staleHostRows(current, flat.leaves);
+    const rewrite = mode === 'full' || significant.length > 0 || newLeaves.length > 0 || stale.length > 0;
     if (rewrite) {
       const meta: Record<string, string> = { ...((device.parameterMeta as Record<string, string>) || {}) };
       const writable: Record<string, boolean> = { ...(discovered._writable || {}) };
@@ -274,7 +296,20 @@ export class GenieacsBridgeService implements OnModuleInit {
           _vendorValues: vendor,
         },
       };
-      columns.discoveredPaths = leafPaths;
+      if (stale.length) {
+        const gone = new Set(stale);
+        const params = columns.parameters;
+        const disc = params.__discovered__;
+        for (const k of stale) {
+          delete params[k];
+          delete disc._values[k];
+          delete disc._writable[k];
+          delete disc._vendorValues[k];
+          delete meta[k];
+        }
+        disc._leaves = leafPaths.filter((k: string) => !gone.has(k));
+      }
+      columns.discoveredPaths = columns.parameters.__discovered__._leaves;
       columns.parameterMeta = meta;
     }
 
