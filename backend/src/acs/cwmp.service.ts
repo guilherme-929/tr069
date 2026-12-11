@@ -1896,8 +1896,13 @@ export class CwmpService {
         const essential = [
           `Device.WiFi.SSID.${i}.SSID`,
           `Device.WiFi.SSID.${i}.Enable`,
+          // Rádio de cada rede: sem isso não dá para saber se é 2,4 ou 5 GHz
+          `Device.WiFi.SSID.${i}.LowerLayers`,
           `Device.WiFi.AccessPoint.${i}.Security.KeyPassphrase`,
           `Device.WiFi.AccessPoint.${i}.AssociatedDeviceNumberOfEntries`,
+          // Objeto inteiro dos rádios (banda, canal, padrão), uma vez só;
+          // terminando em "." vira refreshObject e lê só os rádios que existem
+          ...(i === 1 ? ['Device.WiFi.Radio.'] : []),
         ];
         // TP-Link CPEs (XC220-g3, XX530v) armazenam a senha WiFi em
         // X_TP_PreSharedKey. Incluir como essential (não vendor-only)
@@ -2016,7 +2021,10 @@ export class CwmpService {
       const hosts = filterUnsupported(hostPathsByInstance[instance] || []);
 
       // Only skip instance if ALL essential params are already cached
-      const hasAllEssential = essential.every((p) => params[p] !== undefined && params[p] !== '');
+      // Objeto (termina em ".") conta como lido quando já há folhas dele
+      const hasAllEssential = essential.every((p) => (p.endsWith('.')
+        ? Object.keys(params).some((k) => k.startsWith(p))
+        : params[p] !== undefined && params[p] !== ''));
 
       if (essential.length > 0 && !hasAllEssential && taskCount < 10) {
         for (const chunk of chunkArray(essential, MAX_PARAMS_PER_TASK)) {
