@@ -10,7 +10,7 @@ import { CommandList, PendingBanner, nextContact, useDeviceTasks } from '../comp
 import { toast, confirmDialog } from '../stores/uiStore';
 import { useAuthStore } from '../stores/authStore';
 import { dateTime, taskLabel } from '../lib/format';
-import { CpeSnapshot } from '../lib/cpe';
+import { CpeSnapshot, lanInfo, mainWan, wanConnections } from '../lib/cpe';
 import DeviceSummary, { DeviceHistoryData } from '../components/device/DeviceSummary';
 import DeviceConnectivity from '../components/device/DeviceConnectivity';
 import DeviceHistory from '../components/device/DeviceHistory';
@@ -466,36 +466,55 @@ export default function DeviceDetail() {
                       return String(v);
                     };
 
-                    const wanLink = g('InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.PhysicalLinkStatus');
-                    const wanType = g('InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.WANAccessType');
-                    const wanExtIp = g('InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ExternalIPAddress');
-                    const wanEnabled = g('InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.EnabledForInternet');
+                    // Leitura genérica (TR-098 e TR-181, qualquer fabricante): os mesmos
+                    // interpretadores do Resumo e da Conectividade, não caminhos fixos da ZTE.
+                    const keys = Object.keys(p);
+                    const firstOf = (re: RegExp) => { const k = keys.find((x) => re.test(x) && p[x] !== '' && typeof p[x] !== 'object'); return k ? String(p[k]) : ''; };
+                    const orDash = (v: unknown) => (v === undefined || v === null || v === '' ? '-' : String(v));
+                    const wans = wanConnections(p);
+                    const main = mainWan(wans);
+                    const lan = lanInfo(p);
+                    const ms = keys.some((k) => k.startsWith('InternetGatewayDevice.ManagementServer.')) ? 'InternetGatewayDevice.ManagementServer' : 'Device.ManagementServer';
 
-                    const rxPower = g('InternetGatewayDevice.WANDevice.2.X_ZTE-COM_WANPONInterfaceConfig.RXPower');
-                    const txPower = g('InternetGatewayDevice.WANDevice.2.X_ZTE-COM_WANPONInterfaceConfig.TXPower');
-                    const temp = g('InternetGatewayDevice.WANDevice.2.X_ZTE-COM_WANPONInterfaceConfig.TransceiverTemperature');
-                    const volt = g('InternetGatewayDevice.WANDevice.2.X_ZTE-COM_WANPONInterfaceConfig.SupplyVoltage');
-                    const bias = g('InternetGatewayDevice.WANDevice.2.X_ZTE-COM_WANPONInterfaceConfig.BiasCurrent');
+                    const wanLink = orDash(g('InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.PhysicalLinkStatus') !== '-'
+                      ? g('InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.PhysicalLinkStatus')
+                      : firstOf(/^Device\.Optical\.Interface\.\d+\.Status$/) || (main ? (main.connected ? 'Up' : 'Down') : ''));
+                    const wanType = orDash([
+                      firstOf(/^InternetGatewayDevice\.WANDevice\.\d+\.WANCommonInterfaceConfig\.WANAccessType$/)
+                        || firstOf(/\.(?:X_[A-Za-z0-9-]+_)?PonMode$/) || (keys.some((k) => k.startsWith('Device.Optical.')) ? 'GPON' : ''),
+                      main?.kind,
+                    ].filter(Boolean).join(' · '));
+                    const wanExtIp = orDash(main?.ip);
+                    const wanEnabled = main?.connected ? '1' : '0';
 
-                    const lanGw = g('InternetGatewayDevice.LANDevice.1.LANHostConfigManagement.IPRouters');
-                    const lanSubnet = g('InternetGatewayDevice.LANDevice.1.LANHostConfigManagement.SubnetMask');
-                    const lanDhcp = g('InternetGatewayDevice.LANDevice.1.LANHostConfigManagement.DHCPServerEnable');
-                    const lanDns = g('InternetGatewayDevice.LANDevice.1.LANHostConfigManagement.DNSServers');
-                    const lanMac = g('InternetGatewayDevice.LANDevice.1.LANHostConfigManagement.MACAddress');
-                    const dhcpMin = g('InternetGatewayDevice.LANDevice.1.LANHostConfigManagement.MinAddress');
-                    const dhcpMax = g('InternetGatewayDevice.LANDevice.1.LANHostConfigManagement.MaxAddress');
-                    const dhcpLease = g('InternetGatewayDevice.LANDevice.1.LANHostConfigManagement.DHCPLeaseTime');
+                    const rxPower = orDash(snap.rx?.toLocaleString('pt-BR'));
+                    const txPower = orDash(snap.tx?.toLocaleString('pt-BR'));
+                    const temp = orDash(snap.temperature?.toLocaleString('pt-BR'));
+                    const volt = orDash(snap.voltage?.toLocaleString('pt-BR'));
+                    const bias = orDash(snap.biasCurrent?.toLocaleString('pt-BR'));
 
-                    const acsUrl = g('InternetGatewayDevice.ManagementServer.URL');
-                    const crUrl = g('InternetGatewayDevice.ManagementServer.ConnectionRequestURL');
-                    const informInt = g('InternetGatewayDevice.ManagementServer.PeriodicInformInterval');
-                    const informEn = g('InternetGatewayDevice.ManagementServer.PeriodicInformEnable');
-                    const acsUser = g('InternetGatewayDevice.ManagementServer.Username');
+                    const lanGw = orDash(lan.gateway || lan.lanIp);
+                    const lanSubnet = orDash(lan.mask);
+                    const lanDhcp = lan.dhcpEnabled ? '1' : '0';
+                    const lanDns = orDash(lan.dns);
+                    const lanMac = orDash(firstOf(/^InternetGatewayDevice\.LANDevice\.1\.LANHostConfigManagement\.MACAddress$/)
+                      || firstOf(/^Device\.Ethernet\.Link\.1\.MACAddress$/) || firstOf(/^Device\.Ethernet\.Interface\.1\.MACAddress$/));
+                    const dhcpMin = orDash(lan.rangeStart);
+                    const dhcpMax = orDash(lan.rangeEnd);
+                    const dhcpLease = orDash(lan.lease);
 
-                    const txBytes = g('InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.TotalBytesSent');
-                    const rxBytes = g('InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.TotalBytesReceived');
-                    const txPkts = g('InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.TotalPacketsSent');
-                    const rxPkts = g('InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.TotalPacketsReceived');
+                    const acsUrl = g(`${ms}.URL`);
+                    const crUrl = g(`${ms}.ConnectionRequestURL`);
+                    const informInt = g(`${ms}.PeriodicInformInterval`);
+                    const informEn = g(`${ms}.PeriodicInformEnable`);
+                    const acsUser = g(`${ms}.Username`);
+
+                    const txBytes = orDash(snap.bytesOut);
+                    const rxBytes = orDash(snap.bytesIn);
+                    const txPkts = orDash(firstOf(/^InternetGatewayDevice\.WANDevice\.\d+\.WANCommonInterfaceConfig\.TotalPacketsSent$/)
+                      || firstOf(/^Device\.Optical\.Interface\.\d+\.Stats\.PacketsSent$/));
+                    const rxPkts = orDash(firstOf(/^InternetGatewayDevice\.WANDevice\.\d+\.WANCommonInterfaceConfig\.TotalPacketsReceived$/)
+                      || firstOf(/^Device\.Optical\.Interface\.\d+\.Stats\.PacketsReceived$/));
 
                     const fmtBytes = (b: string) => {
                       const n = parseInt(b);
@@ -524,7 +543,7 @@ export default function DeviceDetail() {
                               <p><span className="text-slate-400">RX:</span> <strong className="font-mono text-slate-700 dark:text-slate-300">{rxPower}</strong> <span className="text-slate-400">dBm</span></p>
                               <p><span className="text-slate-400">TX:</span> <strong className="font-mono text-slate-700 dark:text-slate-300">{txPower}</strong> <span className="text-slate-400">dBm</span></p>
                               <p><span className="text-slate-400">Temp:</span> <strong className="font-mono text-slate-700 dark:text-slate-300">{temp}</strong> <span className="text-slate-400">°C</span></p>
-                              <p><span className="text-slate-400">Tensão:</span> <strong className="font-mono text-slate-700 dark:text-slate-300">{volt}</strong> <span className="text-slate-400">mV</span></p>
+                              <p><span className="text-slate-400">Tensão:</span> <strong className="font-mono text-slate-700 dark:text-slate-300">{volt}</strong> <span className="text-slate-400">V</span></p>
                               <p><span className="text-slate-400">Corrente:</span> <strong className="font-mono text-slate-700 dark:text-slate-300">{bias}</strong> <span className="text-slate-400">mA</span></p>
                             </div>
                           </div>
