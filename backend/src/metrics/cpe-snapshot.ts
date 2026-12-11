@@ -37,7 +37,7 @@ type Params = Record<string, any>;
 
 /** Caminhos medidos (mudam a todo momento): não justificam regravar a árvore inteira. */
 export const METRIC_PATH_RE =
-  /(Gpon|PON|Pon|Optical|Interafce)[^.]*\.(RXPower|TXPower|RxPower|TxPower|OpticalSignalLevel|TransmitOpticalLevel|Temperature|TransceiverTemperature|SupplyVoltage|SupplyVottage|BiasCurrent)$|\.Stats\.[^.]+$|\.TotalBytes(Received|Sent)$|\.TotalPackets(Received|Sent)$|\.HostNumberOfEntries$|\.TotalAssociations$|\.AssociatedDeviceNumberOfEntries$/;
+  /(Gpon|GPON|PON|Pon|Optical|Interafce)[^.]*\.(?:[^.]+\.)?(?:X_[A-Za-z0-9-]+_)?(RXPower|TXPower|RxPower|TxPower|OpticalSignalLevel|TransmitOpticalLevel|Temperature|TransceiverTemperature|SupplyVoltage|SupplyVottage|BiasCurrent)$|^Device\.Optical\.Interface\.\d+\.(?:[^.]+\.)?[^.]+$|\.Stats\.[^.]+$|\.TotalBytes(Received|Sent)$|\.TotalPackets(Received|Sent)$|\.HostNumberOfEntries$|\.TotalAssociations$|\.AssociatedDeviceNumberOfEntries$/;
 
 /**
  * Leituras que o GenieACS deve renovar a cada coleta (provision do sistema).
@@ -133,25 +133,59 @@ function toMilliAmps(raw: any): number | undefined {
   return ma < 200 ? round(ma, 1) : undefined;
 }
 
-const OPTICAL_OBJ_RE = /^(InternetGatewayDevice\.WANDevice\.\d+\.X_[A-Za-z0-9_-]*(?:Gpon|PON|Pon|Interafce)[A-Za-z0-9]*|Device\.Optical\.Interface\.\d+)$/;
+/**
+ * Objetos que carregam o sinal óptico. Além dos conhecidos, aceita objetos de
+ * fabricante no TR-181 (Device.X_<VENDOR>_GPON…, Device.Optical.Interface.N.X_<VENDOR>_…),
+ * como fazem TP-Link e outros que estendem o padrão.
+ */
+const PON_WORD = '(?:Gpon|GPON|gpon|PON|Pon|XPON|Xpon|Epon|EPON|Optical|Optic|Interafce|Transceiver|SFP)';
+const OPTICAL_OBJ_RE = new RegExp(
+  `^(?:InternetGatewayDevice\\.WANDevice\\.\\d+\\.X_[A-Za-z0-9_-]*${PON_WORD}[A-Za-z0-9_]*(?:\\.[A-Za-z0-9_]+)?`
+  + `|InternetGatewayDevice\\.X_[A-Za-z0-9-]+_[A-Za-z0-9_]*${PON_WORD}[A-Za-z0-9_]*(?:\\.\\d+)?(?:\\.[A-Za-z0-9_]+)?`
+  + `|Device\\.Optical\\.Interface\\.\\d+(?:\\.X_[A-Za-z0-9_-]+)?`
+  + `|Device\\.X_[A-Za-z0-9-]+_[A-Za-z0-9_]*${PON_WORD}[A-Za-z0-9_]*(?:\\.(?:Interface\\.)?\\d+)?(?:\\.[A-Za-z0-9_]+)?)$`,
+);
+
+const RX_LEAVES = ['RXPower', 'RxPower', 'OpticalSignalLevel', 'RxOpticalPower', 'ReceivePower', 'RxPwr', 'RecvPower', 'InputPower'];
+const TX_LEAVES = ['TXPower', 'TxPower', 'TransmitOpticalLevel', 'TxOpticalPower', 'TransmitPower', 'TxPwr', 'OutputPower'];
+const TEMP_LEAVES = ['Temperature', 'TransceiverTemperature', 'OpticalTemperature', 'ModuleTemperature', 'Temp'];
+const VOLT_LEAVES = ['SupplyVoltage', 'SupplyVottage', 'Voltage', 'Vcc'];
+const BIAS_LEAVES = ['BiasCurrent', 'Bias', 'TxBias', 'LaserBias'];
 
 function optical(p: Params): Pick<CpeSnapshot, 'rx' | 'tx' | 'temperature' | 'voltage' | 'biasCurrent'> {
-  const objects = new Set<string>();
+  const byObj = new Map<string, string[]>();
   for (const k of Object.keys(p)) {
     const obj = k.slice(0, k.lastIndexOf('.'));
-    if (OPTICAL_OBJ_RE.test(obj)) objects.add(obj);
+    if (!OPTICAL_OBJ_RE.test(obj)) continue;
+    if (!byObj.has(obj)) byObj.set(obj, []);
+    byObj.get(obj)!.push(k.slice(obj.length + 1));
   }
-  for (const obj of [...objects].sort()) {
+  /** Valor da folha, com ou sem prefixo de fabricante (X_TP_Temperature, X_HW_RxPower…). */
+  const pickIn = (obj: string, leaves: string[]) => {
+    const names = byObj.get(obj) || [];
+    for (const l of leaves) {
+      const exact = p[`${obj}.${l}`];
+      if (str(exact) !== '') return exact;
+      const vendor = names.find((n) => new RegExp(`^X_[A-Za-z0-9-]+_${l}$`, 'i').test(n) || n.toLowerCase() === l.toLowerCase());
+      if (vendor && str(p[`${obj}.${vendor}`]) !== '') return p[`${obj}.${vendor}`];
+    }
+    return undefined;
+  };
+  const objs = [...byObj.keys()].sort();
+  for (const obj of objs) {
     const milli = obj.startsWith('Device.Optical.');
-    const pick = (...leaves: string[]) => leaves.map((l) => p[`${obj}.${l}`]).find((v) => str(v) !== '');
-    const rx = toDbm(pick('RXPower', 'RxPower', 'OpticalSignalLevel', 'RxOpticalPower'), milli);
+    const rx = toDbm(pickIn(obj, RX_LEAVES), milli);
     if (rx === undefined) continue;
+    // Temperatura, tensão e corrente às vezes ficam num subobjeto vizinho (…Transceiver, …X_TP_…)
+    const root = obj.split('.').slice(0, 4).join('.');
+    const near = [obj, ...objs.filter((o) => o !== obj && o.startsWith(root))];
+    const pick = (leaves: string[]) => near.map((o) => pickIn(o, leaves)).find((v) => v !== undefined);
     return {
       rx,
-      tx: toDbm(pick('TXPower', 'TxPower', 'TransmitOpticalLevel', 'TxOpticalPower'), milli),
-      temperature: toCelsius(pick('Temperature', 'TransceiverTemperature', 'OpticalTemperature')),
-      voltage: toVolts(pick('SupplyVoltage', 'SupplyVottage', 'Voltage')),
-      biasCurrent: toMilliAmps(pick('BiasCurrent', 'Bias')),
+      tx: toDbm(pick(TX_LEAVES), milli),
+      temperature: toCelsius(pick(TEMP_LEAVES)),
+      voltage: toVolts(pick(VOLT_LEAVES)),
+      biasCurrent: toMilliAmps(pick(BIAS_LEAVES)),
     };
   }
   return {};
