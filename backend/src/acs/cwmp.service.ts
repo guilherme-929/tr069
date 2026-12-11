@@ -2532,7 +2532,7 @@ export class CwmpService {
   }
 }
 
-const INVALID_WAN_IP = /^(|0\.0\.0\.0|127\.|169\.254\.|192\.168\.)/;
+const INVALID_WAN_IP = /^(0\.0\.0\.0$|127\.|169\.254\.|192\.168\.)/;
 const ipv4Like = (v: unknown) => typeof v === 'string' && /^\d{1,3}(\.\d{1,3}){3}$/.test(v.trim());
 
 /**

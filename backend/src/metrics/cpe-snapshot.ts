@@ -66,6 +66,11 @@ export const COLLECT_PATHS = [
   'Device.PPP.Interface.*.Stats.BytesReceived',
   'Device.PPP.Interface.*.Stats.BytesSent',
   'Device.PPP.Interface.*.Status',
+  // IP da WAN em TR-181 (TP-Link etc.): sem isto o GenieACS nunca relê o endereço
+  'Device.PPP.Interface.*.IPCP.LocalIPAddress',
+  'Device.IP.Interface.*.Status',
+  'Device.IP.Interface.*.LowerLayers',
+  'Device.IP.Interface.*.IPv4Address.*.IPAddress',
   // Hosts e clientes Wi-Fi
   'InternetGatewayDevice.LANDevice.*.Hosts.HostNumberOfEntries',
   'InternetGatewayDevice.LANDevice.*.WLANConfiguration.*.TotalAssociations',
