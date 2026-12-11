@@ -333,11 +333,7 @@ export class CwmpService {
     const cleanClientIp = clientIp ? clientIp.replace(/^.*:/, '') : '';
     const privateIpRegex = /^(0\.0\.0\.0|\[::\]|localhost|127\.0\.0\.1|10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[0-1])\.|100\.(6[4-9]|[7-9][0-9]|1[0-1][0-9]|12[0-7])\.)/;
     
-    const reportedIp = inform.DeviceId?.IPAddress
-      || paramMap['Device.IP.Interface.1.IPv4Address']
-      || paramMap['InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ExternalIPAddress']
-      || paramMap['InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANIPConnection.1.ExternalIPAddress']
-      || '';
+    const reportedIp = inform.DeviceId?.IPAddress || pickWanIp(paramMap);
 
     const ipAddress = (reportedIp && !privateIpRegex.test(reportedIp)) ? reportedIp : (cleanClientIp || reportedIp || '');
     const wanIp = cleanClientIp || reportedIp || '';
@@ -2534,4 +2530,45 @@ export class CwmpService {
     });
     this.logger.warn(`[FAULT-9005] Path "${path}" marcado como unsupported permanentemente no modelo ${model.name}`);
   }
+}
+
+const INVALID_WAN_IP = /^(|0\.0\.0\.0|127\.|169\.254\.|192\.168\.)/;
+const ipv4Like = (v: unknown) => typeof v === 'string' && /^\d{1,3}(\.\d{1,3}){3}$/.test(v.trim());
+
+/**
+ * IP da WAN reportado pelo equipamento, em qualquer índice e modelo de dados:
+ * TR-098 (WANPPPConnection/WANIPConnection.*.ExternalIPAddress) e TR-181
+ * (PPP.Interface.*.IPCP.LocalIPAddress, IP.Interface.*.IPv4Address.*.IPAddress).
+ * Prefere conexões ativas e PPP; ignora LAN (192.168.x) e endereços vazios.
+ */
+export function pickWanIp(params: Record<string, string>): string {
+  type Cand = { ip: string; score: number; path: string };
+  const cands: Cand[] = [];
+  const val = (k: string) => String(params[k] ?? '').trim();
+
+  for (const [k, raw] of Object.entries(params)) {
+    const ip = String(raw ?? '').trim();
+    if (!ipv4Like(ip) || INVALID_WAN_IP.test(ip)) continue;
+
+    let m = k.match(/^(InternetGatewayDevice\.WANDevice\.\d+\.WANConnectionDevice\.\d+\.WAN(PPP|IP)Connection\.\d+)\.ExternalIPAddress$/);
+    if (m) {
+      const up = /^connected$/i.test(val(`${m[1]}.ConnectionStatus`));
+      cands.push({ ip, path: k, score: (up ? 100 : 0) + (m[2] === 'PPP' ? 10 : 5) });
+      continue;
+    }
+    m = k.match(/^(Device\.PPP\.Interface\.\d+)\.IPCP\.LocalIPAddress$/);
+    if (m) {
+      const up = /^up$/i.test(val(`${m[1]}.Status`));
+      cands.push({ ip, path: k, score: (up ? 100 : 0) + 10 });
+      continue;
+    }
+    m = k.match(/^(Device\.IP\.Interface\.\d+)\.IPv4Address\.\d+\.IPAddress$/);
+    if (m) {
+      const up = /^up$/i.test(val(`${m[1]}.Status`));
+      const overPpp = /Device\.PPP\./.test(val(`${m[1]}.LowerLayers`));
+      cands.push({ ip, path: k, score: (up ? 100 : 0) + (overPpp ? 8 : 3) });
+    }
+  }
+  cands.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path, undefined, { numeric: true }));
+  return cands[0]?.ip || '';
 }

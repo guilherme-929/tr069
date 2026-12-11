@@ -98,7 +98,8 @@ const INFORM_PATTERNS = [
   /^(Device|InternetGatewayDevice)\.ManagementServer\.(URL|ConnectionRequestURL|ParameterKey|PeriodicInformInterval|PeriodicInformEnable|UDPConnectionRequestAddress)$/,
   /^InternetGatewayDevice\.WANDevice\.\d+\.WANConnectionDevice\.\d+\.WAN(PPP|IP)Connection\.\d+\.(ExternalIPAddress|Username|ConnectionStatus)$/,
   /^Device\.IP\.Interface\.\d+\.IPv4Address\.\d+\.IPAddress$/,
-  /^Device\.PPP\.Interface\.\d+\.(Username|Status)$/,
+  /^Device\.PPP\.Interface\.\d+\.(Username|Status|IPCP\.LocalIPAddress)$/,
+  /^Device\.IP\.Interface\.\d+\.(Status|LowerLayers)$/,
 ];
 
 export function informSubset(leaves: Record<string, FlatLeaf>): Record<string, string> {
