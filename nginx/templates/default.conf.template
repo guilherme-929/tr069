@@ -1,0 +1,61 @@
+# Gerado na inicialização do container a partir deste template.
+# ${ACS_DOMAIN} vem do .env (ex.: acs.alemnet.net.br).
+
+# Acesso pelo IP ou por outro nome: HTTP como antes (CPEs e acesso interno)
+server {
+    listen 80 default_server;
+    server_name _;
+
+    set $frontend_upstream http://frontend:80;
+    set $backend_upstream  http://backend:3000;
+    set $acs_upstream      http://genieacs-cwmp:7547;
+
+    location /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+    }
+
+    include /etc/nginx/locations.inc;
+}
+
+# Pelo domínio: validação do Let's Encrypt e redirecionamento para HTTPS.
+# /cwmp continua em HTTP (CPEs não seguem redirecionamento).
+server {
+    listen 80;
+    server_name ${ACS_DOMAIN};
+
+    set $acs_upstream http://genieacs-cwmp:7547;
+
+    location /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+    }
+
+    location /cwmp {
+        proxy_pass $acs_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_read_timeout 300;
+        proxy_send_timeout 300;
+    }
+
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name ${ACS_DOMAIN} _;
+
+    ssl_certificate     /etc/nginx/certs/current/fullchain.pem;
+    ssl_certificate_key /etc/nginx/certs/current/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_session_cache shared:SSL:10m;
+    ssl_session_timeout 1d;
+
+    set $frontend_upstream http://frontend:80;
+    set $backend_upstream  http://backend:3000;
+    set $acs_upstream      http://genieacs-cwmp:7547;
+
+    include /etc/nginx/locations.inc;
+}

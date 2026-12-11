@@ -216,12 +216,42 @@ services:
       dockerfile: Dockerfile
     container_name: tr069-nginx
     restart: unless-stopped
+    environment:
+      ACS_DOMAIN: ${ACS_DOMAIN:-localhost.invalid}
     ports:
       - "80:80"
+      - "443:443"
+    volumes:
+      - letsencrypt:/etc/letsencrypt:ro
+      - acme_webroot:/var/www/certbot:ro
     depends_on:
       - frontend
       - backend
       - genieacs-cwmp
+    networks:
+      - tr069-network
+
+  # Emite e renova o certificado HTTPS (Let's Encrypt, validação HTTP-01 via nginx).
+  # Sem ACS_DOMAIN/ACME_EMAIL no .env fica parado, sem fazer nada.
+  certbot:
+    image: certbot/certbot:latest
+    container_name: tr069-certbot
+    restart: unless-stopped
+    environment:
+      ACS_DOMAIN: ${ACS_DOMAIN:-}
+      ACME_EMAIL: ${ACME_EMAIL:-}
+    volumes:
+      - letsencrypt:/etc/letsencrypt
+      - acme_webroot:/var/www/certbot
+    depends_on:
+      - nginx
+    entrypoint: >-
+      sh -c 'trap exit TERM;
+      if [ -z "$$ACS_DOMAIN" ] || [ -z "$$ACME_EMAIL" ]; then echo "ACS_DOMAIN/ACME_EMAIL não definidos: HTTPS desativado"; while :; do sleep 86400; done; fi;
+      while :; do
+        certbot certonly --webroot -w /var/www/certbot -d "$$ACS_DOMAIN" --email "$$ACME_EMAIL" --agree-tos --non-interactive --keep-until-expiring --no-eff-email || echo "Falha ao emitir/renovar; nova tentativa em 12 h";
+        sleep 43200 & wait $$!;
+      done'
     networks:
       - tr069-network
 
@@ -230,6 +260,8 @@ networks:
     driver: bridge
 
 volumes:
+  letsencrypt:
+  acme_webroot:
   postgres_data:
   redis_data:
   mongo_data:
