@@ -1,14 +1,28 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { Button, Pill } from '../ui';
-import { duration, lanInfo, wanConnections } from '../../lib/cpe';
+import { duration, lanInfo, mainWan, wanConnections } from '../../lib/cpe';
 import { Panel, Row } from './parts';
+import api from '../../lib/api';
+import WanEditor, { WanEditable } from './WanEditor';
 
 type Section = 'WAN' | 'LAN';
 
-export default function DeviceConnectivity({ device, onRead, reading }: { device: any; onRead?: () => void; reading?: boolean }) {
+export default function DeviceConnectivity({ device, onRead, reading, canOperate, onChanged }: {
+  device: any; onRead?: () => void; reading?: boolean; canOperate?: boolean; onChanged?: () => void;
+}) {
   const p = (device.parameters || {}) as Record<string, any>;
-  const wans = useMemo(() => wanConnections(p), [p]);
+  const [editable, setEditable] = useState<{ connections: WanEditable[]; pending: { id: string; connection: string | null }[] } | null>(null);
+  const loadEditable = () => {
+    if (!canOperate) return;
+    api.get(`/devices/${device.id}/wan`).then(({ data }) => setEditable(data)).catch(() => setEditable(null));
+  };
+  useEffect(loadEditable, [device.id, device.parameters, canOperate]); // eslint-disable-line react-hooks/exhaustive-deps
+  const wans = useMemo(() => {
+    const list = wanConnections(p);
+    const main = mainWan(list);
+    return main ? [main, ...list.filter((c) => c !== main)] : list;
+  }, [p]);
   const lan = useMemo(() => lanInfo(p), [p]);
   const [section, setSection] = useState<Section>('WAN');
   const readBtn = onRead && <Button size="sm" variant="ghost" icon={RefreshCw} loading={reading} onClick={onRead}>Ler do CPE</Button>;
@@ -60,6 +74,13 @@ export default function DeviceConnectivity({ device, onRead, reading }: { device
                     </div>
                   </div>
                   <p className="mt-2 text-[10px] font-mono text-slate-400 break-all">{c.path}</p>
+                  {(() => {
+                    const ed = editable?.connections.find((w) => w.id === c.path);
+                    if (!ed) return null;
+                    const pending = editable!.pending.find((t) => t.connection === c.path)?.id ?? null;
+                    return <WanEditor deviceId={device.id} serial={device.serial} wan={ed} pendingTaskId={pending}
+                      onApplied={() => { loadEditable(); onChanged?.(); }} />;
+                  })()}
                 </article>
               ))}
             </div>

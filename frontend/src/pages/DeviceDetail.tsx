@@ -2,7 +2,7 @@ import { useState, useEffect, useMemo } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import api, { apiErrorMessage } from '../lib/api';
 import {
-  Search, Wifi, RefreshCw, Power, Download, Settings, ExternalLink, Save, Trash2, Radio, RadioTower,
+  Search, Power, Download, Settings, ExternalLink, Trash2, Radio, RadioTower,
   ChevronRight, ChevronDown, Database, ArrowLeft, RotateCcw, Zap, Router,
 } from 'lucide-react';
 import { Button, Card, DeviceStatus, PageHeader, Spinner, Tabs } from '../components/ui';
@@ -15,6 +15,7 @@ import DeviceSummary, { DeviceHistoryData } from '../components/device/DeviceSum
 import DeviceConnectivity from '../components/device/DeviceConnectivity';
 import DeviceHistory from '../components/device/DeviceHistory';
 import DeviceHosts, { ConnectedHost } from '../components/device/DeviceHosts';
+import DeviceWifi from '../components/device/DeviceWifi';
 
 type Tab = 'Resumo' | 'Conectividade' | 'Histórico' | 'Comandos' | 'WiFi' | 'Rede' | 'Clientes' | 'Parâmetros' | 'Descoberta' | 'Logs';
 
@@ -36,7 +37,6 @@ export default function DeviceDetail() {
   const [notFound, setNotFound] = useState(false);
   const [activeTab, setActiveTab] = useState<Tab>('Resumo');
   const [actionLoading, setActionLoading] = useState<string | null>(null);
-  const [showPassword] = useState(false);
   const [discoveryStatus, setDiscoveryStatus] = useState<any>(null);
   const [discoveryPolling, setDiscoveryPolling] = useState<any>(null);
   const [virtualParams, setVirtualParams] = useState<any>(null);
@@ -46,8 +46,6 @@ export default function DeviceDetail() {
   const [connectedDevicesLoading, setConnectedDevicesLoading] = useState(false);
   const [paramSearch, setParamSearch] = useState('');
   const [expandedSections, setExpandedSections] = useState<Set<string>>(new Set());
-  const [wifiSaving, setWifiSaving] = useState<string | null>(null);
-  const [wifiSaveMsg, setWifiSaveMsg] = useState<string | null>(null);
   const [history, setHistory] = useState<DeviceHistoryData | null>(null);
 
   const selectDevice = async (deviceId: string) => {
@@ -352,7 +350,8 @@ export default function DeviceDetail() {
             )}
 
             {activeTab === 'Conectividade' && (
-              <DeviceConnectivity device={selected} onRead={canOperate ? fetchAll : undefined} reading={actionLoading === 'fetch-all'} />
+              <DeviceConnectivity device={selected} onRead={canOperate ? fetchAll : undefined} reading={actionLoading === 'fetch-all'}
+                canOperate={canOperate} onChanged={() => selectDevice(selected.id)} />
             )}
 
             {activeTab === 'Histórico' && <DeviceHistory deviceId={selected.id} initial={history} />}
@@ -668,270 +667,10 @@ export default function DeviceDetail() {
             )}
 
             {activeTab === 'WiFi' && (
-              <section>
-                <div className="flex items-center justify-between mb-3">
-                  <h4 className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Configuração de Wi-Fi</h4>
-                  <button
-                    onClick={async () => {
-                      try {
-                        const { data } = await api.post(`/devices/${selected.id}/discover`);
-                        notify(data.message);
-                      } catch (err: any) {
-                        notify(err.response?.data?.message || 'Não foi possível iniciar a descoberta');
-                      }
-                    }}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border border-slate-200 hover:bg-slate-50 transition-colors"
-                  >
-                    <RadioTower size={13} /> Descobrir parâmetros de Wi-Fi
-                  </button>
-                </div>
-
-                {(() => {
-                  const p = selected.parameters as Record<string, string> || {};
-                  const allParams = { ...p, ...(discoveryStatus?.wifiParams || {}) };
-
-                  const wlanInstances: Record<string, Record<string, string>> = {};
-                  Object.entries(allParams).forEach(([key, val]) => {
-                    const igdMatch = key.match(/InternetGatewayDevice\.LANDevice\.\d+\.WLANConfiguration\.(\d+)\.(.+)/);
-                    const devMatch = key.match(/^Device\.WiFi\.(SSID|AccessPoint|Radio|EndPoint)\.(\d+)\.(.+)/);
-                    const zteMatch = key.match(/^InternetGatewayDevice\.LANDevice\.\d+\.WIFI\.(SSID|AccessPoint|Radio)\.(\d+)\.(.+)/);
-                    const idx = igdMatch?.[1] || devMatch?.[2] || zteMatch?.[2];
-                    let subKey: string = key;
-                    if (igdMatch?.[2]) subKey = igdMatch[2];
-                    else if (devMatch?.[3]) subKey = devMatch[3];
-                    else if (zteMatch) subKey = `${zteMatch[1]}.${zteMatch[3]}`;
-                    if (idx) {
-                      if (!wlanInstances[idx]) wlanInstances[idx] = {};
-                      wlanInstances[idx][subKey] = String(val);
-                    }
-                  });
-
-                  const bandLabels: Record<string, string> = { '1': '2.4 GHz', '2': '2.4 GHz (Guest)', '3': '5 GHz', '4': '5 GHz (Guest)', '5': '2.4 GHz IoT', '6': '5 GHz IoT', '7': '6 GHz', '8': '6 GHz (Guest)' };
-
-                  const hasDiscoveredWifi = discoveryStatus?.wifiParams && Object.keys(discoveryStatus.wifiParams).length > 0;
-
-                  const instances = Object.entries(wlanInstances).sort(([a], [b]) => Number(a) - Number(b));
-
-                  return (
-                    <div className="space-y-3">
-                      {instances.length === 0 && (
-                        <div className="p-6 text-center">
-                          <Wifi size={32} className="mx-auto text-slate-300 mb-2" />
-                          <p className="text-sm text-slate-400">Nenhum parâmetro de Wi-Fi encontrado. Clique em "Descobrir parâmetros de Wi-Fi".</p>
-                        </div>
-                      )}
-
-                       {instances.map(([idx, params]) => {
-                          const ssid = params['SSID'] || params['SSID.SSID'] || '';
-                          const pwdKey = Object.keys(params).find(k => k.toLowerCase().includes('keypassphrase') || k.toLowerCase().includes('presharedkey'));
-                          const password = pwdKey ? params[pwdKey] : '';
-                          const enabled = params['Enable'] === '1' || params['Enable'] === 'true' || params['SSID.Enable'] === '1' || params['AccessPoint.Enable'] === '1';
-                          const channel = params['Channel'] || '-';
-                          const standard = params['Standard'] || params['X_ZTE-COM_Standard'] || '-';
-                          const bandwidth = params['X_ZTE-COM_BandWidth'] || params['OperatingStandards'] || '-';
-                          const associations = params['TotalAssociations'] || params['X_ZTE-COM_TotalAssociations'] || '-';
-                          const freqBand = params['OperatingFrequencyBand'] || params['X_ZTE-COM_OperatingFrequencyBand'] || params['SSID.X_ZTE-COM_OperatingFrequencyBand'] || bandLabels[idx] || `Band ${idx}`;
-                         return (
-                           <div key={idx} className="p-3 bg-slate-50 dark:bg-slate-800/50 rounded-lg border border-slate-100 dark:border-slate-700/50">
-                             <div className="flex items-center justify-between mb-3">
-                               <div className="flex items-center gap-3">
-                                 <div className={`w-3 h-3 rounded-full ${enabled ? 'bg-success' : 'bg-slate-300'}`} />
-                                 <div>
-                                   <span className="text-sm font-bold text-slate-900 dark:text-white">WLAN {idx} — {freqBand}</span>
-                                   <div className="text-[10px] text-slate-400 font-mono">Canal: {channel} | Clientes: {associations}</div>
-                                 </div>
-                               </div>
-                               <div className="flex items-center gap-2">
-                                 <button
-                                   onClick={async () => {
-                                     setWifiSaving(`toggle-${idx}`);
-                                     setWifiSaveMsg(null);
-                                     try {
-                                       const { data } = await api.post(`/devices/${selected.id}/wifi/enable`, {
-                                         enabled: !enabled,
-                                         instance: Number(idx)
-                                       });
-                                       setWifiSaveMsg(`Wi-Fi será ${!enabled ? 'ativado' : 'desativado'}. Aguardando o equipamento...`);
-                                       const taskId = data.task?.id;
-                                       if (taskId) {
-                                         let attempts = 0;
-                                         const poll = setInterval(async () => {
-                                           try {
-                                             const { data: t } = await api.get(`/tasks/${taskId}`);
-                                             if (t.status === 'COMPLETED') {
-                                               toast.success(`Wi-Fi WLAN ${idx} ${!enabled ? 'ativado' : 'desativado'}`);
-                                               clearInterval(poll);
-                                               setWifiSaving(null);
-                                               selectDevice(selected.id);
-                                             } else if (t.status === 'FAILED') {
-                                               toast.error(`Falha ao ${!enabled ? 'ativar' : 'desativar'} o Wi-Fi: ${t.error || 'erro desconhecido'}`);
-                                               clearInterval(poll);
-                                               setWifiSaving(null);
-                                             } else {
-                                               setWifiSaveMsg(t.status === 'IN_PROGRESS' ? 'Enviado ao ACS. Aguardando o próximo contato do equipamento...' : 'Na fila...');
-                                             }
-                                           } catch { clearInterval(poll); setWifiSaving(null); }
-                                           if (++attempts > 160) { clearInterval(poll); setWifiSaving(null); toast.info('O equipamento ainda não aplicou o Wi-Fi. Acompanhe na aba Comandos.'); }
-                                         }, 3000);
-                                       } else {
-                                         setTimeout(() => { setWifiSaving(null); selectDevice(selected.id); }, 2000);
-                                       }
-                                     } catch (err: any) {
-                                       toast.error(apiErrorMessage(err, 'Não foi possível enviar a alteração do Wi-Fi'));
-                                       setWifiSaving(null);
-                                     }
-                                   }}
-                                   disabled={wifiSaving?.startsWith('toggle-')}
-                                   className={`flex items-center gap-1 px-2.5 py-1 rounded text-[10px] font-bold transition-all ${enabled
-                                     ? 'bg-success/10 text-success hover:bg-success/20 border border-success/20'
-                                     : 'bg-slate-100 text-slate-500 hover:bg-slate-200 border border-slate-200 dark:hover:bg-slate-700'
-                                   } disabled:opacity-40`}
-                                 >
-                                   {enabled ? 'Desativar' : 'Ativar'} Wi-Fi
-                                 </button>
-                               </div>
-                             </div>
-
-                             <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
-                               <div className="space-y-1">
-                                 <label className="text-[10px] font-bold text-slate-400 uppercase block">Nome da rede (SSID)</label>
-                                 <input
-                                   type="text"
-                                   key={`ssid-${ssid}`}
-                                   defaultValue={ssid}
-                                   id={`wifi-ssid-${idx}`}
-                                   className="w-full px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-mono focus:ring-2 focus:ring-primary/20 outline-none"
-                                 />
-                               </div>
-                               <div className="space-y-1">
-                                 <label className="text-[10px] font-bold text-slate-400 uppercase block">Senha</label>
-                                 <div className="relative">
-                                   <input
-                                     type={showPassword ? 'text' : 'password'}
-                                     key={`pw-${password}`}
-                                     defaultValue={password}
-                                     placeholder={password ? undefined : 'em branco = manter a atual'}
-                                     id={`wifi-password-${idx}`}
-                                     className="w-full pr-7 px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-mono focus:ring-2 focus:ring-primary/20 outline-none"
-                                   />
-                                 </div>
-                               </div>
-                               <div className="space-y-1">
-                                 <label className="text-[10px] font-bold text-slate-400 uppercase block">Padrão</label>
-                                 <div className="px-2 py-1.5 text-xs font-mono text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 rounded border border-slate-200 dark:border-slate-700">
-                                   {standard}
-                                 </div>
-                               </div>
-                             </div>
-
-                             <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-                               <div className="flex flex-wrap gap-3 text-[10px] font-mono text-slate-500">
-                                 <span>Canal: <strong className="text-slate-700 dark:text-slate-300">{channel}</strong></span>
-                                 <span>Largura de banda: <strong className="text-slate-700 dark:text-slate-300">{bandwidth}</strong></span>
-                               </div>
-
-                               <div className="flex items-center gap-2">
-                                 <button
-                                   onClick={async () => {
-                                     const sid = (document.getElementById(`wifi-ssid-${idx}`) as HTMLInputElement).value;
-                                     const pw = (document.getElementById(`wifi-password-${idx}`) as HTMLInputElement).value;
-                                     if (!sid.trim()) { notify('Informe o nome da rede'); return; }
-                                     if (pw && (pw.length < 8 || pw.length > 63)) { notify('A senha deve ter de 8 a 63 caracteres'); return; }
-                                     setWifiSaving(idx);
-                                     setWifiSaveMsg(null);
-                                     try {
-                                       const { data } = await api.post(`/devices/${selected.id}/wifi`, { ssid: sid, ...(pw && { password: pw }), instance: Number(idx) });
-                                       setWifiSaveMsg('Enviado. Aguardando o equipamento aplicar — pode levar alguns minutos (acompanhe em Comandos).');
-                                       const taskId = data.task?.id;
-                                       if (taskId) {
-                                         let attempts = 0;
-                                         const poll = setInterval(async () => {
-                                           try {
-                                             const { data: t } = await api.get(`/tasks/${taskId}`);
-                                             if (t.status === 'COMPLETED') {
-                                               toast.success(`Wi-Fi WLAN ${idx} aplicado no equipamento`);
-                                               clearInterval(poll);
-                                               setWifiSaving(null);
-                                               selectDevice(selected.id);
-                                             } else if (t.status === 'FAILED') {
-                                               toast.error(`O equipamento recusou a alteração do Wi-Fi: ${t.error || 'erro desconhecido'}`);
-                                               clearInterval(poll);
-                                               setWifiSaving(null);
-                                             } else {
-                                               setWifiSaveMsg(t.status === 'IN_PROGRESS' ? 'Enviado ao ACS. Aguardando o próximo contato do equipamento...' : 'Na fila...');
-                                             }
-                                           } catch { clearInterval(poll); setWifiSaving(null); }
-                                           if (++attempts > 160) { clearInterval(poll); setWifiSaving(null); toast.info('O equipamento ainda não aplicou o Wi-Fi. Acompanhe na aba Comandos.'); }
-                                         }, 3000);
-                                       } else {
-                                         setTimeout(() => { setWifiSaving(null); selectDevice(selected.id); }, 2000);
-                                       }
-                                     } catch (err: any) {
-                                       toast.error(apiErrorMessage(err, 'Não foi possível enviar a alteração do Wi-Fi'));
-                                       setWifiSaving(null);
-                                     }
-                                   }}
-                                   disabled={wifiSaving === idx}
-                                   className="flex items-center gap-1 px-3 py-1.5 rounded text-xs font-bold bg-primary text-white hover:opacity-90 disabled:opacity-40 transition-all"
-                                 >
-                                   <Save size={10} /> {wifiSaving === idx ? 'Enviando...' : 'Salvar'}
-                                 </button>
-                                 <button
-                                   onClick={async () => {
-                                     try {
-                                       const { data } = await api.post(`/devices/${selected.id}/wifi/read`, { instance: Number(idx) });
-                                       if (data.source === 'cache' && data.params) {
-                                         const merged = { ...allParams, ...data.params };
-                                         setSelected((prev: any) => ({
-                                           ...prev,
-                                           parameters: { ...prev.parameters, ...merged },
-                                         }));
-                                         notify('Parâmetros de Wi-Fi carregados');
-                                       } else {
-                                         notify(data.message);
-                                       }
-                                     } catch (err: any) {
-                                       notify(err.response?.data?.message || 'Não foi possível ler o Wi-Fi');
-                                     }
-                                   }}
-                                   className="flex items-center gap-1 px-3 py-1.5 rounded text-xs font-bold border border-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-all"
-                                 >
-                                   <RefreshCw size={10} /> Ler do equipamento
-                                 </button>
-                               </div>
-                             </div>
-
-                             {(wifiSaving === idx || wifiSaving === `toggle-${idx}`) && wifiSaveMsg && (
-                               <div className="mt-2 p-1.5 bg-slate-100 dark:bg-slate-800 rounded text-[10px] text-warning font-medium">
-                                 {wifiSaveMsg}
-                               </div>
-                             )}
-                           </div>
-                         );
-                       })}
- 
-                       {hasDiscoveredWifi && (
-                         <div className="p-3 bg-slate-50 dark:bg-slate-800/50 rounded-lg">
-                           <div className="flex items-center justify-between mb-2">
-                             <div className="text-sm font-bold text-slate-900 dark:text-white">Parâmetros de Wi-Fi descobertos</div>
-                             <div className="text-[10px] text-slate-400 font-mono">detalhado</div>
-                           </div>
-                           <div className="max-h-40 overflow-y-auto space-y-0.5 font-mono text-[10px]">
-                             {Object.entries(discoveryStatus.wifiParams as Record<string, string>).map(([key, val]) => (
-                               <p key={key} className="text-slate-500 break-all">
-                                 <span className="text-primary">{key}</span> = <span className="text-slate-700 dark:text-slate-300">{String(val)}</span>
-                               </p>
-                             ))}
-                           </div>
-                         </div>
-                       )}
-                     </div>
-                   );
-                 })()}
-              </section>
+              <DeviceWifi deviceId={selected.id} canOperate={canOperate} onChanged={() => selectDevice(selected.id)} />
             )}
 
-             {activeTab === 'Descoberta' && (
+            {activeTab === 'Descoberta' && (
               <section>
                 <div className="flex items-center justify-between mb-3">
                   <h4 className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Descoberta de parâmetros</h4>

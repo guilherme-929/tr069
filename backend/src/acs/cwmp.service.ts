@@ -1,6 +1,8 @@
 import { BadRequestException, Injectable, Logger, Inject, NotFoundException, forwardRef } from '@nestjs/common';
 import { buildConnectedHosts, ConnectedHost, hostRefreshObjects } from './connected-hosts';
 import { OuiService } from '../models/oui.service';
+import { buildWifiWrites, listWifi, WIFI_SECRETS_KEY, WifiChanges } from './wifi-config';
+import { buildWanWrites, listWan, validatePppCredential, WAN_SECRETS_KEY, WanChanges } from './wan-config';
 import { ModelCatalogService } from '../models/model-catalog.service';
 import { evaluateGate, isFirmwareApproved } from '../models/homologation-gate';
 import { guardWrites, remapAccessPoint, validateSsid, validateWifiPassword, wifiNetworkForInstance } from './write-guard';
@@ -1423,6 +1425,188 @@ export class CwmpService {
       verified: guard.verified,
       dropped: guard.dropped,
     };
+  }
+
+  /** Todas as redes Wi-Fi do equipamento, com o que dá para editar em cada uma. */
+  async handleGetWifi(deviceId: string) {
+    const device = await this.prisma.device.findUnique({ where: { id: deviceId } });
+    if (!device) throw new NotFoundException('Device not found');
+    const params = (device.parameters as Record<string, any>) || {};
+    const pending = await this.prisma.task.findMany({
+      where: { deviceId, type: 'SetParameterValues', status: { in: ['PENDING', 'IN_PROGRESS'] }, payload: { path: ['source'], equals: 'wifi' } },
+      select: { id: true, status: true, payload: true, createdAt: true },
+    });
+    return {
+      networks: listWifi(params),
+      pending: pending.map((t) => ({ id: t.id, status: t.status, network: (t.payload as any)?.network ?? null })),
+    };
+  }
+
+  /** Altera uma rede Wi-Fi (nome, senha, liga/desliga, oculta, canal) num único comando. */
+  async handleUpdateWifi(deviceId: string, body: WifiChanges & { network: string }) {
+    const device = await this.prisma.device.findUnique({ where: { id: deviceId } });
+    if (!device) throw new NotFoundException('Device not found');
+    const params = (device.parameters as Record<string, any>) || {};
+    const net = listWifi(params).find((n) => n.id === body.network);
+    if (!net) throw new BadRequestException('Rede Wi-Fi não encontrada neste equipamento. Use "Ler do equipamento" e tente de novo.');
+
+    const changes: WifiChanges = {};
+    if (body.ssid !== undefined) {
+      const err = validateSsid(body.ssid);
+      if (err) throw new BadRequestException(err);
+      changes.ssid = String(body.ssid);
+    }
+    if (body.password) {
+      const err = validateWifiPassword(body.password);
+      if (err) throw new BadRequestException(err);
+      changes.password = String(body.password);
+    }
+    if (typeof body.enabled === 'boolean') changes.enabled = body.enabled;
+    if (typeof body.hidden === 'boolean') changes.hidden = body.hidden;
+    if (body.channel !== undefined && body.channel !== null && String(body.channel) !== '') {
+      if (String(body.channel) === 'auto') changes.channel = 'auto';
+      else {
+        const ch = parseInt(String(body.channel), 10);
+        if (!Number.isFinite(ch) || (net.possibleChannels.length && !net.possibleChannels.includes(ch))) {
+          throw new BadRequestException(`Canal ${body.channel} não é aceito nesta rede`);
+        }
+        changes.channel = ch;
+      }
+    }
+
+    const writes = buildWifiWrites(net, changes);
+    if (!writes.length) throw new BadRequestException('Nenhuma alteração para enviar');
+
+    const guard = guardWrites(params, writes, { optional: () => true });
+    // Cada alteração pedida precisa de ao menos um caminho gravável
+    const kept = new Set(guard.writes.map((w) => w.name));
+    const missing: string[] = [];
+    if (changes.ssid !== undefined && changes.ssid !== net.ssid && !kept.has(net.paths.ssid)) missing.push('nome da rede');
+    if (changes.password && !net.paths.password.some((x) => kept.has(x))) missing.push('senha');
+    if (changes.enabled !== undefined && changes.enabled !== net.enabled && !net.paths.enable.some((x) => kept.has(x))) missing.push('ativar/desativar');
+    if (changes.hidden !== undefined && changes.hidden !== net.hidden && !(net.paths.hidden && kept.has(net.paths.hidden))) missing.push('rede oculta');
+    if (changes.channel !== undefined && !(net.paths.channel && kept.has(net.paths.channel)) && !(net.paths.autoChannel && kept.has(net.paths.autoChannel))) missing.push('canal');
+    if (missing.length) throw new BadRequestException(`O equipamento não permite alterar: ${missing.join(', ')}`);
+    if (guard.dropped.length) this.logger.log(`[WIFI] ${device.serial}: ignorados (inexistentes ou somente leitura): ${guard.dropped.join(', ')}`);
+
+    const task = await this.prisma.task.create({
+      data: {
+        deviceId,
+        type: 'SetParameterValues',
+        status: 'PENDING',
+        payload: { params: guard.writes, source: 'wifi', network: net.id } as any,
+        tenantId: device.tenantId,
+        createdAt: new Date(Date.now() - 3 * 60 * 60 * 1000), // prioridade na fila
+      },
+    });
+
+    // Reflete na tela já; a leitura completa após aplicar confirma os valores reais
+    const updated: Record<string, any> = { ...params };
+    for (const w of guard.writes) updated[w.name] = w.value;
+    if (changes.password) {
+      updated[WIFI_SECRETS_KEY] = { ...(params[WIFI_SECRETS_KEY] || {}), [net.id]: { value: changes.password, at: new Date().toISOString() } };
+    }
+    await this.prisma.device.update({ where: { id: deviceId }, data: { parameters: updated as any } });
+
+    const what = [
+      changes.ssid !== undefined && changes.ssid !== net.ssid && `nome "${changes.ssid}"`,
+      changes.password && 'senha',
+      changes.enabled !== undefined && changes.enabled !== net.enabled && (changes.enabled ? 'ativada' : 'desativada'),
+      changes.hidden !== undefined && changes.hidden !== net.hidden && (changes.hidden ? 'oculta' : 'visível'),
+      changes.channel !== undefined && `canal ${changes.channel === 'auto' ? 'automático' : changes.channel}`,
+    ].filter(Boolean).join(', ');
+    await this.prisma.log.create({
+      data: { action: 'WIFI_CONFIG', entity: 'DEVICE', entityId: deviceId, detail: `Wi-Fi ${net.band || ''} (${net.ssid}) em ${device.serial}: ${what}`, tenantId: device.tenantId },
+    });
+    this.ws.broadcast('device:command', { deviceId, command: 'SetWiFi', timestamp: new Date() });
+    return { task, network: net.id, applied: guard.writes.map((w) => w.name), dropped: guard.dropped };
+  }
+
+  /** Conexões WAN editáveis (login PPPoE, senha, liga/desliga, MTU). */
+  async handleGetWan(deviceId: string) {
+    const device = await this.prisma.device.findUnique({ where: { id: deviceId } });
+    if (!device) throw new NotFoundException('Device not found');
+    const pending = await this.prisma.task.findMany({
+      where: { deviceId, type: 'SetParameterValues', status: { in: ['PENDING', 'IN_PROGRESS'] }, payload: { path: ['source'], equals: 'wan' } },
+      select: { id: true, status: true, payload: true },
+    });
+    return {
+      connections: listWan((device.parameters as Record<string, any>) || {}),
+      pending: pending.map((t) => ({ id: t.id, status: t.status, connection: (t.payload as any)?.connection ?? null })),
+    };
+  }
+
+  async handleUpdateWan(deviceId: string, body: WanChanges & { connection: string }) {
+    const device = await this.prisma.device.findUnique({ where: { id: deviceId } });
+    if (!device) throw new NotFoundException('Device not found');
+    const params = (device.parameters as Record<string, any>) || {};
+    const wan = listWan(params).find((w) => w.id === body.connection);
+    if (!wan) throw new BadRequestException('Conexão WAN não encontrada. Leia o equipamento e tente de novo.');
+
+    const changes: WanChanges = {};
+    if (body.username !== undefined) {
+      const err = validatePppCredential(String(body.username), 'o usuário PPPoE');
+      if (err) throw new BadRequestException(err);
+      changes.username = String(body.username);
+    }
+    if (body.password) {
+      const err = validatePppCredential(String(body.password), 'a senha PPPoE');
+      if (err) throw new BadRequestException(err);
+      changes.password = String(body.password);
+    }
+    if (typeof body.enabled === 'boolean') {
+      if (!body.enabled && wan.management) {
+        throw new BadRequestException('Esta é a conexão de gerência (TR-069): desligá-la tira o equipamento do ACS. Faça isso no local.');
+      }
+      changes.enabled = body.enabled;
+    }
+    if (body.mtu !== undefined && body.mtu !== null && String(body.mtu) !== '') {
+      const mtu = parseInt(String(body.mtu), 10);
+      if (!Number.isFinite(mtu) || mtu < wan.mtuLimits[0] || mtu > wan.mtuLimits[1]) {
+        throw new BadRequestException(`MTU deve ficar entre ${wan.mtuLimits[0]} e ${wan.mtuLimits[1]}`);
+      }
+      changes.mtu = mtu;
+    }
+
+    const writes = buildWanWrites(wan, changes);
+    if (!writes.length) throw new BadRequestException('Nenhuma alteração para enviar');
+    const guard = guardWrites(params, writes, { optional: () => true });
+    if (guard.dropped.length) {
+      throw new BadRequestException(`O equipamento não permite alterar: ${guard.dropped.map((n) => n.split('.').pop()).join(', ')}`);
+    }
+
+    const task = await this.prisma.task.create({
+      data: {
+        deviceId,
+        type: 'SetParameterValues',
+        status: 'PENDING',
+        payload: { params: guard.writes, source: 'wan', connection: wan.id } as any,
+        tenantId: device.tenantId,
+        createdAt: new Date(Date.now() - 3 * 60 * 60 * 1000),
+      },
+    });
+
+    const updated: Record<string, any> = { ...params };
+    for (const w of guard.writes) updated[w.name] = w.value;
+    if (changes.password) {
+      updated[WAN_SECRETS_KEY] = { ...(params[WAN_SECRETS_KEY] || {}), [wan.id]: { value: changes.password, at: new Date().toISOString() } };
+    }
+    await this.prisma.device.update({
+      where: { id: deviceId },
+      data: { parameters: updated as any, ...(changes.username !== undefined && wan.kind === 'PPPoE' && wan.carriesInternet && { pppoeLogin: changes.username }) },
+    });
+
+    const what = [
+      changes.username !== undefined && changes.username !== wan.username && `usuário ${wan.username || '(vazio)'} → ${changes.username}`,
+      changes.password && 'senha PPPoE',
+      changes.mtu !== undefined && changes.mtu !== wan.mtu && `MTU ${wan.mtu ?? '?'} → ${changes.mtu}`,
+      changes.enabled !== undefined && changes.enabled !== wan.enabled && (changes.enabled ? 'ativada' : 'desativada'),
+    ].filter(Boolean).join(', ');
+    await this.prisma.log.create({
+      data: { action: 'WAN_CONFIG', entity: 'DEVICE', entityId: deviceId, detail: `WAN ${wan.name} em ${device.serial}: ${what}`, tenantId: device.tenantId },
+    });
+    this.ws.broadcast('device:command', { deviceId, command: 'SetWan', timestamp: new Date() });
+    return { task, connection: wan.id, applied: guard.writes.map((w) => w.name) };
   }
 
   async handleSetWiFiEnable(

@@ -1,3 +1,5 @@
+import { WIFI_SECRETS_KEY } from '../acs/wifi-config';
+import { WAN_SECRETS_KEY } from '../acs/wan-config';
 import { Injectable, Logger, NotFoundException, Inject, forwardRef } from '@nestjs/common';
 import { PrismaService } from '../common/prisma.service';
 import { CwmpService } from '../acs/cwmp.service';
@@ -121,7 +123,9 @@ export class DevicesService {
     if (!device.client && device.pppoeLogin) {
       clientMatch = await this.prisma.client.findFirst({ where: { tenantId: device.tenantId, pppoeLogin: device.pppoeLogin } });
     }
-    return { ...device, clientMatch };
+    // Senhas de Wi-Fi e PPPoE definidas pelo sistema só saem pela rota de Wi-Fi (restrita a técnicos)
+    const { [WIFI_SECRETS_KEY]: _secrets, [WAN_SECRETS_KEY]: _wanSecrets, ...parameters } = ((device as any).parameters || {}) as Record<string, any>;
+    return { ...device, parameters, clientMatch };
   }
 
   /** Vincula (ou desvincula, com null) o equipamento a um cliente do mesmo tenant. */

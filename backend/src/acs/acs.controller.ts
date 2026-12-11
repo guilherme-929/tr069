@@ -137,6 +137,38 @@ export class AcsController {
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.ADMIN, Role.TECHNICIAN)
+  @Get('api/devices/:id/wan')
+  getWan(@Param('id') id: string) {
+    return this.cwmpService.handleGetWan(id);
+  }
+
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.ADMIN, Role.TECHNICIAN)
+  @Put('api/devices/:id/wan')
+  updateWan(@Param('id') id: string, @Body() body: any) {
+    return this.cwmpService.handleUpdateWan(id, body);
+  }
+
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.ADMIN, Role.TECHNICIAN)
+  @Get('api/devices/:id/wifi')
+  getWifi(@Param('id') id: string) {
+    return this.cwmpService.handleGetWifi(id);
+  }
+
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.ADMIN, Role.TECHNICIAN)
+  @Put('api/devices/:id/wifi')
+  updateWifi(@Param('id') id: string, @Body() body: any) {
+    return this.cwmpService.handleUpdateWifi(id, body);
+  }
+
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.ADMIN, Role.TECHNICIAN)
   @Post('api/devices/:id/wifi/enable')
   enableWiFi(
     @Param('id') id: string,
