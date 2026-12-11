@@ -104,7 +104,15 @@ export async function mapTask(
       return [{ name: 'refreshObject', objectName: objectName(payload.parameterPath || '', ctx.root) }];
 
     case 'GetParameterValues': {
-      const names: string[] = Array.isArray(payload.names) && payload.names.length ? payload.names : ['Device.DeviceInfo.'];
+      let names: string[] = Array.isArray(payload.names) && payload.names.length ? payload.names : ['Device.DeviceInfo.'];
+      // "Ler tudo" pede as duas raízes; pedir a que o equipamento não tem
+      // (InternetGatewayDevice. num TR-181, ou Device. num TR-098) faz alguns
+      // firmwares responderem Fault 9005 e a leitura inteira falha.
+      if (ctx.root) {
+        const other = ctx.root === 'Device' ? 'InternetGatewayDevice' : 'Device';
+        const own = names.filter((n) => n !== other && !n.startsWith(`${other}.`));
+        names = own.length ? own : [`${ctx.root}.`];
+      }
       const leaves = names.filter((n) => !n.endsWith('.') && !n.endsWith('*'));
       const objects = [...new Set(names.filter((n) => n.endsWith('.') || n.endsWith('*')).map((n) => objectName(n, ctx.root)))];
       const tasks: NbiTask[] = objects.map((o) => ({ name: 'refreshObject', objectName: o }));

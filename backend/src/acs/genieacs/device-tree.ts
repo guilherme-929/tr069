@@ -57,6 +57,10 @@ export function flattenDevice(doc: any): FlatTree {
 
 /** Raiz do modelo de dados do device: "Device" (TR-181) ou "InternetGatewayDevice" (TR-098). */
 export function detectRoot(doc: any): 'Device' | 'InternetGatewayDevice' | null {
+  // A raiz verdadeira é a que tem DeviceInfo; um nó vazio da outra raiz pode
+  // existir no GenieACS por leituras antigas que pediram as duas.
+  if (doc?.InternetGatewayDevice?.DeviceInfo) return 'InternetGatewayDevice';
+  if (doc?.Device?.DeviceInfo) return 'Device';
   if (doc?.InternetGatewayDevice) return 'InternetGatewayDevice';
   if (doc?.Device) return 'Device';
   return null;
