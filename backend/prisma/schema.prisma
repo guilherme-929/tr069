@@ -181,6 +181,8 @@ model DeviceMetric {
   bytesOut    BigInt?  // contador bruto da WAN (upload)
   hosts       Int?
   hostsWifi   Int?
+  wifi24      Int?     // clientes Wi-Fi em 2,4 GHz
+  wifi5       Int?     // clientes Wi-Fi em 5 GHz
   uptime      Int?
 
   device Device @relation(fields: [deviceId], references: [id], onDelete: Cascade)

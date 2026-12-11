@@ -9,12 +9,13 @@ import {
 import ClientCard from './ClientCard';
 import { HostIcon } from './DeviceHosts';
 import { Panel, Row, RxGauge, Tile } from './parts';
+import WifiBands from './WifiBands';
 
 export interface DeviceHistoryData {
   days: number;
   collectMinutes: number;
   lastCollectAt: string | null;
-  samples: { t: string; online: boolean; rx: number | null; tx: number | null; temp: number | null; hosts: number | null; hostsWifi: number | null }[];
+  samples: { t: string; online: boolean; rx: number | null; tx: number | null; temp: number | null; hosts: number | null; hostsWifi: number | null; wifi24?: number | null; wifi5?: number | null }[];
   usage: { day: string; download: number; upload: number }[];
   totals: { download: number; upload: number };
   availability: { pct: number | null; online: number; total: number };
@@ -22,6 +23,7 @@ export interface DeviceHistoryData {
   reboots: number;
   hosts: { avg: number | null; peak: number | null };
   rx: { min: number | null; max: number | null };
+  bands?: { band24: { avg: number | null; peak: number | null }; band5: { avg: number | null; peak: number | null }; samples: number };
   events: { at: string; kind: string; detail?: string | null }[];
 }
 
@@ -212,6 +214,9 @@ export default function DeviceSummary({
           <button onClick={() => onOpenTab('Clientes')} className="mt-3 text-left text-xs font-bold text-primary hover:underline">Ver hosts e sinal →</button>
         </Panel>
       </div>
+
+      {/* ------------------------------------------ Clientes Wi-Fi por banda */}
+      <WifiBands hosts={hosts} snapshot={snap} history={history} ssid24={snap.ssid24} ssid5={snap.ssid5} />
 
       {/* --------------------------------------------------- Últimos N dias */}
       <Panel title={`Últimos ${history?.days ?? 7} dias`} actions={

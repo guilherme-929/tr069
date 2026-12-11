@@ -19,6 +19,10 @@ export interface CpeSnapshot {
   bytesOut?: number;    // contador bruto da WAN (upload)
   hosts?: number;
   hostsWifi?: number;
+  /** Clientes Wi-Fi por banda (soma das redes, inclusive convidados). */
+  wifi24?: number;
+  wifi5?: number;
+  wifi6?: number;
   ssid24?: string;
   ssid5?: string;
   channel24?: number;
@@ -204,6 +208,20 @@ function channelOf(p: Params, ssidPath?: string): number | undefined {
   return ch && ch > 0 ? ch : undefined;
 }
 
+/** Clientes associados em cada banda: TotalAssociations (TR-098) ou AssociatedDeviceNumberOfEntries (TR-181). */
+function wifiClientsByBand(p: Params, networks: ReturnType<typeof buildProfile>['wifi']): Record<string, number | undefined> {
+  const out: Record<string, number | undefined> = {};
+  for (const w of networks) {
+    if (w.band === 'unknown') continue;
+    const base = w.ssidPath.replace(/\.SSID$/, '');
+    const ap = w.passwordPath?.match(/^(Device\.WiFi\.AccessPoint\.\d+)\./)?.[1];
+    const n = num(p[`${base}.TotalAssociations`]) ?? (ap ? num(p[`${ap}.AssociatedDeviceNumberOfEntries`]) : undefined);
+    if (n === undefined || n < 0) continue;
+    out[w.band] = (out[w.band] ?? 0) + n;
+  }
+  return out;
+}
+
 function wanStatus(p: Params): string | undefined {
   const keys = Object.keys(p).filter((k) =>
     /^InternetGatewayDevice\.WANDevice\.\d+\.WANConnectionDevice\.\d+\.WANPPPConnection\.\d+\.ConnectionStatus$/.test(k)
@@ -231,6 +249,7 @@ export function buildSnapshot(params: Params, timestamps: Record<string, string 
     if (Number.isFinite(ms) && (readAt === undefined || ms > readAt)) readAt = ms;
   }
 
+  const perBand = wifiClientsByBand(p, profile.wifi);
   const w24 = profile.primaryWifi['2.4GHz'];
   const w5 = profile.primaryWifi['5GHz'];
   const snap: CpeSnapshot = {
@@ -239,6 +258,9 @@ export function buildSnapshot(params: Params, timestamps: Record<string, string 
     bytesOut: t.out,
     hosts: hostsRaw,
     hostsWifi,
+    wifi24: perBand['2.4GHz'],
+    wifi5: perBand['5GHz'],
+    wifi6: perBand['6GHz'],
     ssid24: w24?.ssid || undefined,
     ssid5: w5?.ssid || undefined,
     channel24: channelOf(p, w24?.ssidPath),

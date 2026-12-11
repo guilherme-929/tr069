@@ -8,7 +8,7 @@ export type Params = Record<string, any>;
 /** Retrato normalizado gravado pelo backend (Device.snapshot). */
 export interface CpeSnapshot {
   rx?: number; tx?: number; temperature?: number; voltage?: number; biasCurrent?: number;
-  bytesIn?: number; bytesOut?: number; hosts?: number; hostsWifi?: number;
+  bytesIn?: number; bytesOut?: number; hosts?: number; hostsWifi?: number; wifi24?: number; wifi5?: number; wifi6?: number;
   ssid24?: string; ssid5?: string; channel24?: number; channel5?: number;
   pppoe?: string; wanStatus?: string; readAt?: string;
 }

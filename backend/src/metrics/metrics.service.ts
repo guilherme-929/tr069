@@ -81,6 +81,8 @@ export class MetricsService {
         bytesOut: fresh && s.bytesOut !== undefined ? BigInt(Math.round(s.bytesOut)) : null,
         hosts: val(s.hosts),
         hostsWifi: val(s.hostsWifi),
+        wifi24: val(s.wifi24),
+        wifi5: val(s.wifi5),
         uptime: online ? d.uptime || null : null,
       };
     });
@@ -108,7 +110,7 @@ export class MetricsService {
       this.prisma.deviceMetric.findMany({
         where: { deviceId, createdAt: { gte: since } },
         orderBy: { createdAt: 'asc' },
-        select: { createdAt: true, online: true, rxPower: true, txPower: true, temperature: true, bytesIn: true, bytesOut: true, hosts: true, hostsWifi: true },
+        select: { createdAt: true, online: true, rxPower: true, txPower: true, temperature: true, bytesIn: true, bytesOut: true, hosts: true, hostsWifi: true, wifi24: true, wifi5: true },
       }),
       this.prisma.event.findMany({
         where: { deviceId, createdAt: { gte: since }, code: { contains: '1 BOOT' } },
@@ -161,7 +163,7 @@ export class MetricsService {
       collectMinutes: collectorIntervalMinutes(),
       lastCollectAt: samples.at(-1)?.createdAt ?? null,
       samples: samples.map((s) => ({
-        t: s.createdAt, online: s.online, rx: s.rxPower, tx: s.txPower, temp: s.temperature, hosts: s.hosts, hostsWifi: s.hostsWifi,
+        t: s.createdAt, online: s.online, rx: s.rxPower, tx: s.txPower, temp: s.temperature, hosts: s.hosts, hostsWifi: s.hostsWifi, wifi24: s.wifi24, wifi5: s.wifi5,
       })),
       usage: usageRows,
       totals: {
@@ -173,6 +175,7 @@ export class MetricsService {
       reboots: boots.length,
       hosts: { avg: hostVals.length ? hostVals.reduce((a, b) => a + b, 0) / hostVals.length : null, peak: hostVals.length ? Math.max(...hostVals) : null },
       rx: { min: rxVals.length ? Math.min(...rxVals) : null, max: rxVals.length ? Math.max(...rxVals) : null },
+      bands: bandStats(samples),
       events,
     };
   }
@@ -349,4 +352,18 @@ export class MetricsService {
       firmwares: firmwares.map((f) => ({ value: f.firmwareVersion!, count: f._count._all })),
     };
   }
+}
+
+/** Média e pico de clientes Wi-Fi por banda nas coletas com leitura. */
+function bandStats(samples: { wifi24: number | null; wifi5: number | null }[]) {
+  const stat = (vals: number[]) => ({
+    avg: vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null,
+    peak: vals.length ? Math.max(...vals) : null,
+  });
+  const read = samples.filter((s) => s.wifi24 !== null || s.wifi5 !== null);
+  return {
+    band24: stat(read.map((s) => s.wifi24 ?? 0)),
+    band5: stat(read.map((s) => s.wifi5 ?? 0)),
+    samples: read.length,
+  };
 }
